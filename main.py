@@ -100,6 +100,7 @@ class ProductoSchema(BaseModel):
     proveedor: Union[str, ProveedorSchema, dict, None] = "General"
     creado_por: Optional[str] = ""
     activo: bool = True
+    prueba_calidad_aprobada: Optional[bool] = None
 
 class HistorialPrecioSchema(BaseModel):
     producto_id: str
@@ -110,6 +111,10 @@ class HistorialPrecioSchema(BaseModel):
     precio_venta_nuevo: float
     fecha_cambio: str
     modificado_por: str
+
+class CorteCajaRequest(BaseModel):
+    correo: EmailStr
+    monto_efectivo_declarado: float = Field(..., ge=0)
 
 # 4. FUNCIONES AUXILIARES PARA JWT, BÚSQUEDA Y CONTROL DE ACCESO
 def crear_regex_insensible(texto: str) -> str:
@@ -239,67 +244,79 @@ def realizar_venta_producto(venta_req: dict):
 # -------------------------------------------------------------
 # CORTE DE CAJA (BÚSQUEDA A PRUEBA DE FALLOS)
 # -------------------------------------------------------------
-@app.get("/caja/corte-automatico", tags=["Corte de Caja"])
-def corte_caja_automatico(correo: str):
+@app.post("/caja/corte-automatico", tags=["Corte de Caja"])
+def corte_caja_automatico(datos: CorteCajaRequest):
+
+    correo = datos.correo
+    monto_declarado = datos.monto_efectivo_declarado
+
     usuario_db = usuarios_col.find_one({"correo": correo})
-    
+
     if not usuario_db:
-        nombre = "Carlos Mendoza"
-        rol = "Empleado"
-    else:
-        rol = usuario_db.get("rol", "Cajero")
-        nombre = usuario_db.get("nombre", "Empleado")
-        
+        raise HTTPException(
+            status_code=404,
+            detail="Usuario no encontrado."
+        )
+
+    nombre = usuario_db.get("nombre", "Empleado")
+    rol = usuario_db.get("rol", "Empleado")
+
     if rol == "Encargado":
         return {
             "status": "skipped",
-            "message": f"El usuario {nombre} es Encargado. No realiza ventas directas.",
-            "rol": rol,
-            "total_acumulado": 0.0
+            "message": "El encargado no realiza ventas directas."
         }
-        
+
     filtro_tickets = {
         "$or": [
             {"vendedor_correo": correo},
             {"correo_vendedor": correo},
             {"vendedor": correo}
         ],
-        "procesado_en_corte": False, 
-        "tipo": "VENTA"              
+        "procesado_en_corte": False,
+        "tipo": "VENTA"
     }
-    tickets_pendientes = list(tickets_col.find(filtro_tickets))
-    total_efectivo = 0.0
-    ids_tickets_a_cerrar = []
-    
-    for ticket in tickets_pendientes:
-        try:
-            total_efectivo += float(ticket.get("total", 0.0))
-            ids_tickets_a_cerrar.append(ticket["_id"])
-        except (ValueError, TypeError):
-            pass
-            
+
+    tickets = list(tickets_col.find(filtro_tickets))
+
+    total_calculado = sum(
+        numero(t.get("total"))
+        for t in tickets
+    )
+
+    diferencia = monto_declarado - total_calculado
+
     corte_data = {
         "usuario_nombre": nombre,
         "usuario_correo": correo,
         "usuario_rol": rol,
-        "monto_efectivo_declarado": total_efectivo,
-        "total_calculado": total_efectivo,
-        "observaciones": "Corte automático generado al cerrar sesión",
-        "fecha_corte": datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+
+        "total_calculado": total_calculado,
+        "monto_efectivo_declarado": monto_declarado,
+
+        "diferencia": diferencia,
+
+        "observaciones": "Corte registrado para auditoría.",
+
+        "fecha_corte": datetime.utcnow().strftime(
+            "%Y-%m-%d %H:%M:%S"
+        )
     }
+
     cortes_caja_col.insert_one(corte_data)
-    
-    if ids_tickets_a_cerrar:
+
+    if tickets:
         tickets_col.update_many(
-            {"_id": {"$in": ids_tickets_a_cerrar}},
+            {"_id": {"$in": [t["_id"] for t in tickets]}},
             {"$set": {"procesado_en_corte": True}}
         )
-    
+
     return {
         "status": "success",
-        "message": f"Corte de caja registrado para {nombre}.",
-        "rol": rol,
-        "total_acumulado": total_efectivo
+        "usuario": nombre,
+        "total_calculado": total_calculado,
+        "monto_declarado": monto_declarado,
+        "diferencia": diferencia
     }
 
 # HISTORIAL DE CORTES PARA EL ADMIN / ENCARGADO
