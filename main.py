@@ -12,6 +12,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 import dns.resolver
+from fastapi.middleware.cors import CORSMiddleware
+from agente_auditor import router as agente_router
 
 # 1. INSTANCIAR FASTAPI
 app = FastAPI(
@@ -19,6 +21,8 @@ app = FastAPI(
     description="Backend de servicios para la administración de usuarios, productos, marcas, categorías, proveedores y distribuidores con JWT",
     version="1.0"
 )
+
+app.include_router(agente_router)
 
 app.add_middleware(
     CORSMiddleware,
