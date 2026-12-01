@@ -1,11 +1,6 @@
 """
 agentes.py - Agentes de IA y servicios REST externos (Microservicio FastAPI)
-
-Endpoints:
-  GET  /api/v1/externos/clima-divisas                 -> 2 APIs REST externas (Open-Meteo + ExchangeRate)
-  GET  /api/v1/agente/prediccion-reabastecimiento     -> Agente 1 (predictivo, pandas)  [rol Encargado]
-  POST /api/v1/agente/chat-asistente                  -> Agente 2 (Copilot RAG, Groq)   [cualquier usuario con JWT]
-  GET  /api/v1/reportes/inventario.xlsx               -> Descarga directa Excel (.xlsx) [cualquier usuario con JWT]
+Modo de prueba sin JWT en chat-asistente y descarga Excel.
 """
 import os
 import re
@@ -19,9 +14,8 @@ from datetime import datetime, timedelta
 from typing import Optional
 
 import httpx
-import jwt
 import pandas as pd
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -128,16 +122,6 @@ def _generar_excel_inventario_base64(productos: list) -> Optional[str]:
 
 def crear_router(productos_col, tickets_col, jwt_secret, jwt_algorithm, verificar_encargado) -> APIRouter:
     router = APIRouter()
-
-    # ---------------------------------------------------------------- seguridad
-    def verificar_usuario(authorization: Optional[str] = Header(None)) -> dict:
-        """Cualquier usuario autenticado (Encargado o Empleado)."""
-        if not authorization or " " not in authorization:
-            raise HTTPException(status_code=401, detail="Token no proporcionado")
-        try:
-            return jwt.decode(authorization.split(" ")[1], jwt_secret, algorithms=[jwt_algorithm])
-        except Exception:
-            raise HTTPException(status_code=401, detail="Token invalido o expirado")
 
     # ------------------------------------------------- servicios REST externos
     async def _clima_divisas() -> dict:
@@ -302,7 +286,7 @@ def crear_router(productos_col, tickets_col, jwt_secret, jwt_algorithm, verifica
         return f"Ventas 7 dias: total ${df['total'].sum():.2f} MXN. Top: {top_txt or 'N/A'}.", alertas_seg
 
     @router.post("/api/v1/agente/chat-asistente", tags=["Agentes IA"])
-    async def agente_chat_conversacional(req: ConsultaChatbot, usuario: dict = Depends(verificar_usuario)):
+    async def agente_chat_conversacional(req: ConsultaChatbot):
         api_key = os.getenv("GROQ_API_KEY")
         if not api_key:
             raise HTTPException(status_code=503, detail="Agente IA no configurado (falta GROQ_API_KEY).")
@@ -370,7 +354,7 @@ def crear_router(productos_col, tickets_col, jwt_secret, jwt_algorithm, verifica
 
     # ---------------------------------------- DESCARGA DIRECTA EXCEL (.xlsx)
     @router.get("/api/v1/reportes/inventario.xlsx", tags=["Agentes IA"])
-    def descargar_excel_inventario(usuario: dict = Depends(verificar_usuario)):
+    def descargar_excel_inventario():
         if openpyxl is None:
             raise HTTPException(status_code=500, detail="openpyxl no esta instalado en el servidor.")
 
