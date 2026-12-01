@@ -116,6 +116,16 @@ class CorteCajaRequest(BaseModel):
     correo: EmailStr
     monto_efectivo_declarado: float = Field(..., ge=0)
 
+def numero(valor, defecto=0.0):
+    try:
+        if valor is None:
+            return defecto
+
+        return float(valor)
+
+    except (ValueError, TypeError):
+        return defecto
+
 # 4. FUNCIONES AUXILIARES PARA JWT, BÚSQUEDA Y CONTROL DE ACCESO
 def crear_regex_insensible(texto: str) -> str:
     """Genera una expresión regular insensible a mayúsculas, minúsculas y acentos"""
