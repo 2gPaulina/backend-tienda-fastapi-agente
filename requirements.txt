@@ -6,3 +6,4 @@ PyJWT
 pydantic[email]
 httpx
 pandas
+openpyxl
