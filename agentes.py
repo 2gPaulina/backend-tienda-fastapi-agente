@@ -5,6 +5,7 @@ Endpoints:
   GET  /api/v1/externos/clima-divisas                 -> 2 APIs REST externas (Open-Meteo + ExchangeRate)
   GET  /api/v1/agente/prediccion-reabastecimiento     -> Agente 1 (predictivo, pandas)  [rol Encargado]
   POST /api/v1/agente/chat-asistente                  -> Agente 2 (Copilot RAG, Groq)   [cualquier usuario con JWT]
+  GET  /api/v1/reportes/inventario.xlsx               -> Descarga directa Excel (.xlsx) [cualquier usuario con JWT]
 """
 import os
 import re
@@ -21,6 +22,7 @@ import httpx
 import jwt
 import pandas as pd
 from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 try:
@@ -81,9 +83,8 @@ def _pide_excel(pregunta: str) -> bool:
     return any(k in n for k in ("excel", "xlsx", "hoja de calculo", "archivo", "reporte"))
 
 
-def _generar_excel_inventario_base64(productos: list) -> Optional[str]:
+def _construir_workbook_inventario(productos: list):
     if openpyxl is None:
-        log.warning("openpyxl no esta instalado; no se puede generar Excel en memoria.")
         return None
 
     wb = openpyxl.Workbook()
@@ -111,6 +112,17 @@ def _generar_excel_inventario_base64(productos: list) -> Optional[str]:
     buf = io.BytesIO()
     wb.save(buf)
     buf.seek(0)
+    return buf
+
+
+def _generar_excel_inventario_base64(productos: list) -> Optional[str]:
+    if openpyxl is None:
+        log.warning("openpyxl no esta instalado; no se puede generar Excel en memoria.")
+        return None
+
+    buf = _construir_workbook_inventario(productos)
+    if buf is None:
+        return None
     return base64.b64encode(buf.read()).decode("utf-8")
 
 
@@ -355,5 +367,21 @@ def crear_router(productos_col, tickets_col, jwt_secret, jwt_algorithm, verifica
             "nombre_archivo": nombre_archivo,
             "alertas_seguridad": alertas_seguridad or None,
         }
+
+    # ---------------------------------------- DESCARGA DIRECTA EXCEL (.xlsx)
+    @router.get("/api/v1/reportes/inventario.xlsx", tags=["Agentes IA"])
+    def descargar_excel_inventario(usuario: dict = Depends(verificar_usuario)):
+        if openpyxl is None:
+            raise HTTPException(status_code=500, detail="openpyxl no esta instalado en el servidor.")
+
+        productos = list(productos_col.find({"activo": True}))
+        buf = _construir_workbook_inventario(productos)
+        nombre_archivo = f"inventario_dona_chuy_{datetime.utcnow().strftime('%Y%m%d_%H%M')}.xlsx"
+
+        return StreamingResponse(
+            buf,
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={"Content-Disposition": f'attachment; filename="{nombre_archivo}"'},
+        )
 
     return router
