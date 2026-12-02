@@ -7,3 +7,4 @@ pydantic[email]
 httpx
 pandas
 openpyxl
+firebase-admin

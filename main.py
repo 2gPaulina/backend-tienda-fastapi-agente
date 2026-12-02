@@ -17,6 +17,23 @@ from agente_auditor import (
     router as agente_router,
     configurar_historial
 )
+import firebase_admin
+from firebase_admin import credentials, auth
+
+if not firebase_admin._apps:
+    cred = credentials.Certificate(
+        "credentials/puntoventagcp.json"
+    )
+    firebase_admin.initialize_app(cred)
+
+print("Firebase Admin inicializado correctamente")
+
+firebase_project = firebase_admin.get_app().project_id
+
+print("Proyecto Firebase conectado:", firebase_project)
+
+if firebase_project != "puntoventagcp-79db1":
+    raise RuntimeError("El proyecto Firebase no corresponde")
 
 # 1. INSTANCIAR FASTAPI
 app = FastAPI(
