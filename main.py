@@ -21,19 +21,34 @@ import firebase_admin
 from firebase_admin import credentials, auth
 
 if not firebase_admin._apps:
-    cred = credentials.Certificate(
-        "credentials/puntoventagcp.json"
-    )
-    firebase_admin.initialize_app(cred)
 
-print("Firebase Admin inicializado correctamente")
+    firebase_json = os.getenv("FIREBASE_CREDENTIALS_JSON")
+
+    if firebase_json:
+        # Render: cargar credenciales desde variable de entorno
+        cred = credentials.Certificate(json.loads(firebase_json))
+
+    else:
+        # Entorno local: cargar archivo privado
+        ruta_json = Path(__file__).resolve().parent / "credentials" / "puntoventagcp.json"
+
+        if not ruta_json.exists():
+            raise RuntimeError(
+                "No se encontraron las credenciales de Firebase."
+            )
+
+        cred = credentials.Certificate(str(ruta_json))
+
+    firebase_admin.initialize_app(cred)
 
 firebase_project = firebase_admin.get_app().project_id
 
+print("Firebase Admin inicializado correctamente")
 print("Proyecto Firebase conectado:", firebase_project)
 
 if firebase_project != "puntoventagcp-79db1":
     raise RuntimeError("El proyecto Firebase no corresponde")
+
 
 # 1. INSTANCIAR FASTAPI
 app = FastAPI(
