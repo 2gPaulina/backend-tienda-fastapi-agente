@@ -1,4 +1,6 @@
 import os
+import json
+from pathlib import Path
 import re
 import jwt
 import unicodedata
@@ -25,11 +27,9 @@ if not firebase_admin._apps:
     firebase_json = os.getenv("FIREBASE_CREDENTIALS_JSON")
 
     if firebase_json:
-        # Render: cargar credenciales desde variable de entorno
         cred = credentials.Certificate(json.loads(firebase_json))
 
     else:
-        # Entorno local: cargar archivo privado
         ruta_json = Path(__file__).resolve().parent / "credentials" / "puntoventagcp.json"
 
         if not ruta_json.exists():
