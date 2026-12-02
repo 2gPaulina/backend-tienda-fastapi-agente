@@ -98,7 +98,7 @@ except Exception as e:
 # 3. MODELOS DE VALIDACIÓN DE DATOS (PYDANTIC)
 class LoginRequest(BaseModel):
     firebase_token: str
-class Config:
+    class Config:
         extra = "forbid"
 
 class CategoriaSchema(BaseModel):
