@@ -337,16 +337,39 @@ def corte_caja_automatico(datos: CorteCajaRequest):
     }
 
 # HISTORIAL DE CORTES PARA EL ADMIN / ENCARGADO
+# -------------------------------------------------------------
+# HISTORIAL DE CORTES PARA EL ADMIN / ENCARGADO
+# -------------------------------------------------------------
 @app.get("/caja/cortes", tags=["Corte de Caja"])
-def listar_cortes_caja():
+def listar_cortes_caja(
+    fecha_inicio: Optional[str] = None,
+    fecha_fin: Optional[str] = None
+):
+    filtro = {}
+
+    # Filtro por fechas
+    if fecha_inicio or fecha_fin:
+        filtro["fecha_corte"] = {}
+
+        if fecha_inicio:
+            filtro["fecha_corte"]["$gte"] = fecha_inicio + " 00:00:00"
+
+        if fecha_fin:
+            filtro["fecha_corte"]["$lte"] = fecha_fin + " 23:59:59"
+
     cursor = (
-    productos_col
-    .find({"activo": True})
-    .sort([
-        ("fecha_creacion", -1),
-        ("_id", -1)
-    ])
-)
+        cortes_caja_col
+        .find(filtro)
+        .sort("fecha_corte", -1)
+    )
+
+    cortes = []
+
+    for doc in cursor:
+        doc["_id"] = str(doc["_id"])
+        cortes.append(doc)
+
+    return cortes
 
 # -------------------------------------------------------------
 # HISTORIAL DE EJECUCIONES DEL AGENTE
