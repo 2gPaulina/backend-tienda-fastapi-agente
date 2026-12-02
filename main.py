@@ -106,6 +106,8 @@ class ProductoSchema(BaseModel):
     creado_por: Optional[str] = ""
     activo: bool = True
     prueba_calidad_aprobada: Optional[bool] = None
+    fecha_creacion: Optional[str] = None
+    fecha_actualizacion: Optional[str] = None
 
 class HistorialPrecioSchema(BaseModel):
     producto_id: str
@@ -337,13 +339,14 @@ def corte_caja_automatico(datos: CorteCajaRequest):
 # HISTORIAL DE CORTES PARA EL ADMIN / ENCARGADO
 @app.get("/caja/cortes", tags=["Corte de Caja"])
 def listar_cortes_caja():
-    """Muestra la lista de cortes guardados"""
-    cursor = cortes_caja_col.find()
-    cortes = []
-    for doc in cursor:
-        doc["_id"] = str(doc["_id"])
-        cortes.append(doc)
-    return cortes
+    cursor = (
+    productos_col
+    .find({"activo": True})
+    .sort([
+        ("fecha_creacion", -1),
+        ("_id", -1)
+    ])
+)
 
 # -------------------------------------------------------------
 # HISTORIAL DE EJECUCIONES DEL AGENTE
