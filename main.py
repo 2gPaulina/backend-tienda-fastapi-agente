@@ -212,11 +212,12 @@ def pantalla_de_test():
 # AUTENTICACIÓN CON FIREBASE + MONGODB + JWT
 # -------------------------------------------------------------
 
+
 @app.post("/auth/login", tags=["Autenticación"])
 def login_usuario(login_data: LoginRequest):
 
     try:
-        # 1. Verificar el token directamente con Firebase
+        # 1. Verificar el token de Firebase
         decoded_token = auth.verify_id_token(
             login_data.firebase_token,
             check_revoked=True
@@ -228,28 +229,42 @@ def login_usuario(login_data: LoginRequest):
         if not firebase_uid or not correo:
             raise HTTPException(
                 status_code=401,
-                detail="El token no contiene los datos necesarios."
+                detail="El token de Firebase no contiene UID o correo."
             )
 
-        # 2. Buscar al usuario en MongoDB mediante su UID
+        # 2. Buscar al usuario por UID o correo
         usuario_db = usuarios_col.find_one({
-            "firebase_uid": firebase_uid
+            "$or": [
+                {"firebase_uid": firebase_uid},
+                {"correo": correo}
+            ]
         })
 
         if not usuario_db:
             raise HTTPException(
                 status_code=404,
-                detail="El usuario autenticado no está registrado en la tienda."
+                detail="No existe un usuario registrado con ese correo en MongoDB."
             )
 
-        # 3. Comprobar que el correo coincida con el registro
-        if usuario_db.get("correo", "").lower() != correo.lower():
+        # 3. Comprobar que el correo coincida
+        correo_db = usuario_db.get("correo", "").strip().lower()
+
+        if correo_db != correo.strip().lower():
             raise HTTPException(
                 status_code=403,
-                detail="El correo de Firebase no coincide con el usuario registrado."
+                detail="El correo de Firebase no coincide con MongoDB."
             )
 
-        # 4. Obtener información y rol desde MongoDB
+        # 4. Comprobar que el UID coincida
+        uid_db = usuario_db.get("firebase_uid")
+
+        if uid_db != firebase_uid:
+            raise HTTPException(
+                status_code=403,
+                detail="El UID de Firebase no coincide con el registrado en MongoDB."
+            )
+
+        # 5. Crear JWT de la aplicación
         payload = {
             "firebase_uid": firebase_uid,
             "nombre": usuario_db.get("nombre"),
@@ -257,9 +272,9 @@ def login_usuario(login_data: LoginRequest):
             "rol": usuario_db.get("rol")
         }
 
-        # 5. Generar JWT interno para los servicios existentes
         token_jwt = crear_access_token(data=payload)
 
+        # 6. Respuesta
         return {
             "status": "authenticated",
             "token_jwt": token_jwt,
@@ -273,11 +288,14 @@ def login_usuario(login_data: LoginRequest):
     except HTTPException:
         raise
 
-    except Exception:
+    except Exception as e:
+        print(f"ERROR LOGIN FIREBASE/FASTAPI: {type(e).__name__}: {e}")
+
         raise HTTPException(
             status_code=401,
-            detail="Token de Firebase inválido, expirado o revocado."
+            detail="No fue posible validar la autenticación con Firebase."
         )
+
 
 # -------------------------------------------------------------
 # REGISTRAR VENTA
