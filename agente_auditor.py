@@ -9,6 +9,13 @@ from fastapi import APIRouter, HTTPException
 
 router = APIRouter(prefix="/agente", tags=["Agente"])
 
+# Se configura desde main.py para guardar cada ejecución en MongoDB.
+historial_collection = None
+
+def configurar_historial(collection):
+    global historial_collection
+    historial_collection = collection
+
 API_URL = os.getenv(
     "API_INTERNA_URL",
     "https://backend-tienda-fastapi-agente.onrender.com"
@@ -227,30 +234,64 @@ def analizar_caja(cortes):
 
 
 # --------------------------------------------------
-# ENDPOINT PRINCIPAL DEL AGENTE
+# ORDENAR RESULTADOS POR SEVERIDAD
 # --------------------------------------------------
-@router.post("/analizar")
-async def analizar():
-
-    productos, cortes = await obtener_datos()
-
-    hallazgos = (
-        analizar_inventario(productos)
-        + analizar_caja(cortes)
-    )
-
+def ordenar_hallazgos(hallazgos):
     orden = {
         "alta": 0,
         "media": 1,
         "baja": 2
     }
 
-    hallazgos.sort(
-        key=lambda h: orden[h["severidad"]]
+    return sorted(
+        hallazgos,
+        key=lambda hallazgo: orden.get(hallazgo.get("severidad"), 3)
     )
 
-    return {
-        "ejecutado": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        "total": len(hallazgos),
-        "hallazgos": hallazgos
+
+# --------------------------------------------------
+# ENDPOINT PRINCIPAL DEL AGENTE
+# Ejecuta ambos análisis, pero devuelve resultados separados.
+# --------------------------------------------------
+@router.post("/analizar")
+async def analizar():
+
+    productos, cortes = await obtener_datos()
+
+    # Ambos análisis se ejecutan en una sola solicitud.
+    hallazgos_inventario = ordenar_hallazgos(
+        analizar_inventario(productos)
+    )
+    hallazgos_caja = ordenar_hallazgos(
+        analizar_caja(cortes)
+    )
+
+    ejecutado_dt = datetime.utcnow()
+    ejecutado = ejecutado_dt.strftime("%Y-%m-%d %H:%M:%S")
+
+    resultado = {
+        "ejecutado": ejecutado,
+        "total_general": len(hallazgos_inventario) + len(hallazgos_caja),
+        "inventario": {
+            "total": len(hallazgos_inventario),
+            "hallazgos": hallazgos_inventario
+        },
+        "caja": {
+            "total": len(hallazgos_caja),
+            "hallazgos": hallazgos_caja
+        }
     }
+
+    # Guardar una copia histórica para poder consultar ejecuciones por fecha.
+    if historial_collection is not None:
+        documento = {
+            "ejecutado": ejecutado,
+            "fecha_ejecucion": ejecutado_dt,
+            "total_general": resultado["total_general"],
+            "inventario": resultado["inventario"],
+            "caja": resultado["caja"]
+        }
+        guardado = historial_collection.insert_one(documento)
+        resultado["id_ejecucion"] = str(guardado.inserted_id)
+
+    return resultado
