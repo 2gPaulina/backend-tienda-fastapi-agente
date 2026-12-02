@@ -13,7 +13,10 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 import dns.resolver
 from fastapi.middleware.cors import CORSMiddleware
-from agente_auditor import router as agente_router
+from agente_auditor import (
+    router as agente_router,
+    configurar_historial
+)
 
 # 1. INSTANCIAR FASTAPI
 app = FastAPI(
@@ -54,6 +57,8 @@ try:
     historial_precios_col = db["historial_precios"]  # Auditoría de precios
     tickets_col = db["tickets"]
     cortes_caja_col = db["cortes_caja"]
+    historial_agente_col = db["historial_agente"]
+    configurar_historial(historial_agente_col)
     print("¡Conexión exitosa a MongoDB Atlas!")
 except Exception as e:
     print(f"Error al conectar a MongoDB Atlas: {e}")
@@ -340,6 +345,26 @@ def listar_cortes_caja():
         cortes.append(doc)
     return cortes
 
+# -------------------------------------------------------------
+# HISTORIAL DE EJECUCIONES DEL AGENTE
+# -------------------------------------------------------------
+@app.get("/agente/historial", tags=["Agente"])
+def listar_historial_agente():
+
+    cursor = (
+        historial_agente_col
+        .find({}, {"fecha_ejecucion": 0})
+        .sort("fecha_ejecucion", -1)
+        .limit(200)
+    )
+
+    ejecuciones = []
+
+    for doc in cursor:
+        doc["_id"] = str(doc["_id"])
+        ejecuciones.append(doc)
+
+    return ejecuciones
 # -------------------------------------------------------------
 # REGISTRAR CONSUMO PROPIO
 # -------------------------------------------------------------
