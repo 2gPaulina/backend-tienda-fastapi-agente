@@ -11,7 +11,7 @@ LLM_MODEL = os.getenv("LLM_MODEL", "openai/gpt-oss-20b")
 LLM_URL = os.getenv("LLM_URL", "https://api.groq.com/openai/v1/chat/completions")
 
 TELEGRAM_BOT_TOKEN =( os.getenv("9199413620:AAFxVZc8xYQ5-sKnM6w2IYCNBtBKxLJ51wI") or "").strip()
-TELEGRAM_CHAT_ID = (os.getenv("9199413620") or "").strip()
+TELEGRAM_CHAT_ID = (os.getenv("6152648898") or "").strip()
 
 _eventos = None
 _alertas = None
