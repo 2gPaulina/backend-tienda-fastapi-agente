@@ -1,0 +1,9 @@
+fastapi
+uvicorn
+pymongo[srv]
+dnspython
+PyJWT
+pydantic[email]
+httpx
+pandas
+openpyxl
