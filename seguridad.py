@@ -10,8 +10,8 @@ LLM_API_KEY = os.getenv("LLM_API_KEY")
 LLM_MODEL = os.getenv("LLM_MODEL", "openai/gpt-oss-20b")
 LLM_URL = os.getenv("LLM_URL", "https://api.groq.com/openai/v1/chat/completions")
 
-TELEGRAM_BOT_TOKEN = os.getenv("9199413620:AAFxVZc8xYQ5-sKnM6w2IYCNBtBKxLJ51wI")
-TELEGRAM_CHAT_ID = os.getenv("9199413620")
+TELEGRAM_BOT_TOKEN =( os.getenv("9199413620:AAFxVZc8xYQ5-sKnM6w2IYCNBtBKxLJ51wI") or "").strip()
+TELEGRAM_CHAT_ID = (os.getenv("9199413620") or "").strip()
 
 _eventos = None
 _alertas = None
@@ -71,9 +71,13 @@ def analizar_con_ia(evento: dict, historial: list) -> dict:
 
 # ---------- Telegram ----------
 def enviar_telegram(texto: str):
+    """Devuelve (True, 'ok') o (False, motivo)."""
     if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
-        print("Telegram no configurado")
-        return
+        faltan = [n for n, v in (("TELEGRAM_BOT_TOKEN", TELEGRAM_BOT_TOKEN),
+                                 ("TELEGRAM_CHAT_ID", TELEGRAM_CHAT_ID)) if not v]
+        motivo = f"Faltan o están vacías: {', '.join(faltan)}"
+        print(f"Telegram no configurado. {motivo}")
+        return False, motivo
     try:
         r = requests.post(
             f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage",
@@ -81,9 +85,14 @@ def enviar_telegram(texto: str):
             timeout=15
         )
         if r.status_code != 200:
-            print(f"Error Telegram {r.status_code}: {r.text[:300]}")
+            motivo = f"Telegram respondió {r.status_code}: {r.text[:200]}"
+            print(motivo)
+            return False, motivo
+        return True, "ok"
     except Exception as e:
-        print(f"Error Telegram: {e}")
+        motivo = f"{type(e).__name__}: {e}"
+        print(f"Error Telegram: {motivo}")
+        return False, motivo
 
 
 # ---------- Eventos y alertas en MongoDB ----------
@@ -249,7 +258,7 @@ def crear_router(eventos_col, alertas_col, usuarios_col, verificar_encargado):
         """Prueba la IA y Telegram sin necesidad de un evento real."""
         analisis = analizar_con_ia(
             {"tipo": "prueba", "correo": "prueba@ejemplo.com", "ip": "0.0.0.0",
-             "detalle": "Evento de prueba"},
+            "detalle": "Evento de prueba"},
             []
         )
         enviar_telegram(
