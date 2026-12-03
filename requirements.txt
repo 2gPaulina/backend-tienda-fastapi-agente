@@ -7,8 +7,6 @@ pydantic[email]
 httpx
 pandas
 openpyxl
-<<<<<<< HEAD
-=======
 firebase-admin
 requests
->>>>>>> cab00ce6397c0742e869bb07f7d3869dc1254f1b
+
