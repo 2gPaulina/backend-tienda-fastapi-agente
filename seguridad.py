@@ -114,36 +114,55 @@ def procesar_evento_sospechoso(evento: dict):
     )
 
 
+COOLDOWN_MIN = 2
+TIPOS_SIN_CONTAR = ["login_exitoso", "usuario_bloqueado", "usuario_desbloqueado"]
+
+
 def reportar_evento(background: BackgroundTasks, tipo: str, correo: str, ip: str, detalle: str = ""):
     """Guarda el evento y, si es sospechoso, lo manda a analizar en segundo plano."""
     correo = (correo or "desconocido").lower()
     evento = {"tipo": tipo, "correo": correo, "ip": ip, "detalle": detalle, "fecha": ahora()}
-
+    evento_alerta = dict(evento)
     sospechoso = tipo in EVENTOS_GRAVES
 
     if tipo == "login_exitoso":
         ya_entro = _eventos.find_one({"correo": correo, "tipo": "login_exitoso"})
         misma_ip = _eventos.find_one({"correo": correo, "tipo": "login_exitoso", "ip": ip})
         if ya_entro and not misma_ip:
-            evento["tipo"] = "ip_nueva"
+            evento_alerta["tipo"] = "ip_nueva"
+            evento_alerta["detalle"] = "Inicio de sesión desde una IP no vista antes"
             sospechoso = True
 
     _eventos.insert_one(dict(evento))
 
-    # Muchos fallos en 10 minutos desde el mismo correo o IP
-    if tipo != "login_exitoso":
-        desde = (datetime.utcnow() - timedelta(minutes=10)).strftime("%Y-%m-%d %H:%M:%S")
+    # Muchos fallos en pocos minutos desde el mismo correo o IP
+    if tipo not in TIPOS_SIN_CONTAR:
+        desde = (datetime.utcnow() - timedelta(minutes=COOLDOWN_MIN)).strftime("%Y-%m-%d %H:%M:%S")
         fallos = _eventos.count_documents({
-            "tipo": {"$ne": "login_exitoso"},
+            "tipo": {"$nin": TIPOS_SIN_CONTAR},
             "fecha": {"$gte": desde},
             "$or": [{"correo": correo}, {"ip": ip}]
         })
         if fallos >= 3:
             sospechoso = True
-            evento["detalle"] = f"{detalle} ({fallos} fallos en 10 min)"
+            evento_alerta["detalle"] = f"{detalle} ({fallos} fallos en {COOLDOWN_MIN} min)"
 
-    if sospechoso:
-        background.add_task(procesar_evento_sospechoso, evento)
+    print(f"[SEGURIDAD] evento={tipo} correo={correo} ip={ip} sospechoso={sospechoso}")
+
+    if not sospechoso:
+        return
+
+    # Evita avisar una y otra vez por lo mismo
+    desde_alerta = (datetime.utcnow() - timedelta(minutes=COOLDOWN_MIN)).strftime("%Y-%m-%d %H:%M:%S")
+    if _alertas.find_one({
+        "evento.correo": correo,
+        "evento.tipo": evento_alerta["tipo"],
+        "fecha": {"$gte": desde_alerta}
+    }):
+        print("[SEGURIDAD] alerta omitida: ya hay una reciente")
+        return
+
+    background.add_task(procesar_evento_sospechoso, evento_alerta)
 
 
 def usuario_bloqueado(correo: str) -> bool:

@@ -22,6 +22,8 @@ from agente_auditor import (
 import firebase_admin
 from firebase_admin import credentials, auth
 import seguridad
+from typing import Optional, List, Union, Any, Literal
+
 
 if not firebase_admin._apps:
 
@@ -275,6 +277,19 @@ def login_usuario(login_data: LoginRequest, request: Request, background: Backgr
         seguridad.reportar_evento(background, "token_invalido", "desconocido", ip, type(e).__name__)
         raise HTTPException(status_code=401, detail="No fue posible validar la autenticación con Firebase.")
 
+
+class IntentoFallidoRequest(BaseModel):
+    correo: str = Field(..., max_length=120)
+    motivo: Literal["credenciales_incorrectas", "user-disabled"] = "credenciales_incorrectas"
+    class Config:
+        extra = "forbid"
+
+@app.post("/auth/intento-fallido", tags=["Autenticación"])
+def reportar_intento_fallido(datos: IntentoFallidoRequest, request: Request, background: BackgroundTasks):
+    ip = request.client.host if request.client else "desconocida"
+    tipo = "intento_bloqueado" if datos.motivo == "user-disabled" else "login_fallido"
+    seguridad.reportar_evento(background, tipo, datos.correo, ip, f"Motivo: {datos.motivo}")
+    return {"status": "recibido"}
 
 # -------------------------------------------------------------
 # REGISTRAR VENTA
