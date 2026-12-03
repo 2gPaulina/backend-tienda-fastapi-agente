@@ -10,8 +10,8 @@ LLM_API_KEY = os.getenv("LLM_API_KEY")
 LLM_MODEL = os.getenv("LLM_MODEL", "openai/gpt-oss-20b")
 LLM_URL = os.getenv("LLM_URL", "https://api.groq.com/openai/v1/chat/completions")
 
-TELEGRAM_BOT_TOKEN =( os.getenv("9199413620:AAFxVZc8xYQ5-sKnM6w2IYCNBtBKxLJ51wI") or "").strip()
-TELEGRAM_CHAT_ID = (os.getenv("6152648898") or "").strip()
+TELEGRAM_BOT_TOKEN = (os.getenv("TELEGRAM_BOT_TOKEN") or "").strip()
+TELEGRAM_CHAT_ID = (os.getenv("TELEGRAM_CHAT_ID") or "").strip()
 
 _eventos = None
 _alertas = None
@@ -258,14 +258,14 @@ def crear_router(eventos_col, alertas_col, usuarios_col, verificar_encargado):
         """Prueba la IA y Telegram sin necesidad de un evento real."""
         analisis = analizar_con_ia(
             {"tipo": "prueba", "correo": "prueba@ejemplo.com", "ip": "0.0.0.0",
-            "detalle": "Evento de prueba"},
+             "detalle": "Evento de prueba"},
             []
         )
-        enviar_telegram(
+        ok, detalle = enviar_telegram(
             f"Prueba de alertas\n"
             f"Riesgo: {analisis.get('nivel_riesgo')}\n"
             f"Motivo: {analisis.get('motivo')}"
         )
-        return analisis
+        return {**analisis, "telegram_enviado": ok, "telegram_detalle": detalle}
 
     return router
