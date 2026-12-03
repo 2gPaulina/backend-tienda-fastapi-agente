@@ -1,6 +1,11 @@
 """
 agentes.py - Agentes de IA y servicios REST externos (Microservicio FastAPI)
-Modo de prueba sin JWT en chat-asistente y descarga Excel.
+
+Endpoints:
+  GET  /api/v1/externos/clima-divisas                 -> 2 APIs REST externas (Open-Meteo + ExchangeRate)
+  GET  /api/v1/agente/prediccion-reabastecimiento     -> Agente 1 (predictivo, pandas)  [rol Encargado]
+  POST /api/v1/agente/chat-asistente                  -> Agente 2 (Copilot RAG, Groq + Excel dinamico)
+  GET  /api/v1/reportes/inventario.xlsx               -> Descarga directa Excel (.xlsx)
 """
 import os
 import re
@@ -10,12 +15,13 @@ import base64
 import asyncio
 import logging
 import unicodedata
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 import httpx
+import jwt
 import pandas as pd
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -54,6 +60,10 @@ class ConsultaChatbot(BaseModel):
     pregunta: str = Field(..., min_length=2, max_length=500)
 
 
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
 def _norm(texto: str) -> str:
     t = unicodedata.normalize("NFD", str(texto).lower())
     return "".join(c for c in t if unicodedata.category(c) != "Mn")
@@ -68,7 +78,7 @@ def _nombre_proveedor(prod: dict) -> str:
     if isinstance(prov, dict) and prov.get("nombre"):
         return str(prov["nombre"])
     if isinstance(prov, str) and prov.strip():
-        return prov
+        return prov.strip()
     return prod.get("marca_nombre") or "General"
 
 
@@ -77,31 +87,94 @@ def _pide_excel(pregunta: str) -> bool:
     return any(k in n for k in ("excel", "xlsx", "hoja de calculo", "archivo", "reporte"))
 
 
-def _construir_workbook_inventario(productos: list):
+def _detectar_tipo_excel(pregunta: str) -> str:
+    n = _norm(pregunta)
+    if any(k in n for k in (
+        "mas vendido", "mas vendidos", "venta", "ventas", "top", "vendido", "vendidos", "popular"
+    )):
+        return "mas_vendido"
+    if any(k in n for k in (
+        "sin stock", "no tengo", "no hay", "agotado", "agotados", "poco stock",
+        "bajo", "bajos", "falta", "faltan", "reabastecer", "cero", "escaso"
+    )):
+        return "sin_stock"
+    return "inventario"
+
+
+def _construir_workbook_inventario(
+    productos: list,
+    tickets_col=None,
+    tipo_reporte: str = "inventario"
+) -> Optional[io.BytesIO]:
     if openpyxl is None:
         return None
 
     wb = openpyxl.Workbook()
     ws = wb.active
-    ws.title = "Inventario"
 
-    encabezados = [
-        "Codigo", "Nombre", "Categoria", "Marca",
-        "Stock", "Precio Compra", "Precio Venta", "Proveedor"
-    ]
-    ws.append(encabezados)
-
-    for p in productos:
+    # 1. Productos sin stock o stock bajo (<= 5)
+    if tipo_reporte == "sin_stock":
+        ws.title = "Sin Stock y Bajo"
         ws.append([
-            str(p.get("_id", "")),
-            str(p.get("nombre", "")),
-            str(p.get("categoria_nombre", "")),
-            str(p.get("marca_nombre", "")),
-            int(p.get("inventario", 0) or 0),
-            float(p.get("precio_compra", 0.0) or 0.0),
-            float(p.get("precio_venta", 0.0) or 0.0),
-            _nombre_proveedor(p),
+            "Codigo", "Nombre", "Categoria", "Marca",
+            "Stock", "Precio Venta", "Proveedor"
         ])
+        for p in productos:
+            stock = int(p.get("inventario", 0) or 0)
+            if stock <= 5:
+                ws.append([
+                    str(p.get("_id", "")),
+                    str(p.get("nombre", "")),
+                    str(p.get("categoria_nombre", "")),
+                    str(p.get("marca_nombre", "")),
+                    stock,
+                    float(p.get("precio_venta", 0.0) or 0.0),
+                    _nombre_proveedor(p),
+                ])
+
+    # 2. Lo mas vendido en los ultimos 30 dias
+    elif tipo_reporte == "mas_vendido" and tickets_col is not None:
+        ws.title = "Mas Vendidos 30d"
+        ws.append(["Producto", "Piezas Vendidas", "Total Generado (MXN)"])
+        desde = (_utc_now().replace(tzinfo=None) - timedelta(days=30)).strftime("%Y-%m-%d %H:%M:%S")
+        tickets = list(tickets_col.find(
+            {"tipo": "VENTA", "fecha": {"$gte": desde}},
+            {"nombre_producto": 1, "cantidad": 1, "total": 1}
+        ))
+        if tickets:
+            df = pd.DataFrame(tickets)
+            df["cantidad"] = pd.to_numeric(df["cantidad"], errors="coerce").fillna(0)
+            df["total"] = pd.to_numeric(df["total"], errors="coerce").fillna(0.0)
+            resumen = (
+                df.groupby("nombre_producto", as_index=False)
+                .agg({"cantidad": "sum", "total": "sum"})
+                .sort_values(by="cantidad", ascending=False)
+            )
+            for _, row in resumen.iterrows():
+                ws.append([
+                    str(row["nombre_producto"]),
+                    int(row["cantidad"]),
+                    round(float(row["total"]), 2),
+                ])
+
+    # 3. Inventario completo (por defecto)
+    else:
+        ws.title = "Inventario Completo"
+        ws.append([
+            "Codigo", "Nombre", "Categoria", "Marca",
+            "Stock", "Precio Compra", "Precio Venta", "Proveedor"
+        ])
+        for p in productos:
+            ws.append([
+                str(p.get("_id", "")),
+                str(p.get("nombre", "")),
+                str(p.get("categoria_nombre", "")),
+                str(p.get("marca_nombre", "")),
+                int(p.get("inventario", 0) or 0),
+                float(p.get("precio_compra", 0.0) or 0.0),
+                float(p.get("precio_venta", 0.0) or 0.0),
+                _nombre_proveedor(p),
+            ])
 
     buf = io.BytesIO()
     wb.save(buf)
@@ -109,34 +182,59 @@ def _construir_workbook_inventario(productos: list):
     return buf
 
 
-def _generar_excel_inventario_base64(productos: list) -> Optional[str]:
+def _generar_excel_base64(
+    productos: list,
+    tickets_col=None,
+    tipo_reporte: str = "inventario"
+) -> Optional[str]:
     if openpyxl is None:
         log.warning("openpyxl no esta instalado; no se puede generar Excel en memoria.")
         return None
 
-    buf = _construir_workbook_inventario(productos)
+    buf = _construir_workbook_inventario(productos, tickets_col=tickets_col, tipo_reporte=tipo_reporte)
     if buf is None:
         return None
-    return base64.b64encode(buf.read()).decode("utf-8")
+    try:
+        return base64.b64encode(buf.read()).decode("utf-8")
+    finally:
+        buf.close()
 
 
 def crear_router(productos_col, tickets_col, jwt_secret, jwt_algorithm, verificar_encargado) -> APIRouter:
     router = APIRouter()
 
+    # ---------------------------------------------------------------- seguridad
+    def verificar_usuario(authorization: Optional[str] = Header(None)) -> dict:
+        """Cualquier usuario autenticado (Encargado o Empleado)."""
+        if not authorization:
+            raise HTTPException(status_code=401, detail="Token no proporcionado")
+        partes = authorization.strip().split()
+        if len(partes) != 2 or partes[0].lower() != "bearer" or not partes[1]:
+            raise HTTPException(status_code=401, detail="Formato de token invalido (use: Bearer <token>)")
+        try:
+            return jwt.decode(partes[1], jwt_secret, algorithms=[jwt_algorithm])
+        except jwt.ExpiredSignatureError:
+            raise HTTPException(status_code=401, detail="Token expirado")
+        except Exception:
+            raise HTTPException(status_code=401, detail="Token invalido")
+
     # ------------------------------------------------- servicios REST externos
     async def _clima_divisas() -> dict:
         salida = {"temperatura_celsius": None, "tipo_cambio_usd_mxn": None}
-        async with httpx.AsyncClient(timeout=8) as http:
+        async with httpx.AsyncClient(timeout=8.0) as http:
             try:
                 r = await http.get(
                     "https://api.open-meteo.com/v1/forecast",
                     params={"latitude": LAT, "longitude": LON, "current_weather": "true"},
                 )
+                r.raise_for_status()
                 salida["temperatura_celsius"] = r.json().get("current_weather", {}).get("temperature")
             except Exception as e:
                 log.warning("Open-Meteo fallo: %s", e)
+
             try:
                 r = await http.get("https://open.er-api.com/v6/latest/USD")
+                r.raise_for_status()
                 salida["tipo_cambio_usd_mxn"] = r.json().get("rates", {}).get("MXN")
             except Exception as e:
                 log.warning("ExchangeRate fallo: %s", e)
@@ -149,12 +247,12 @@ def crear_router(productos_col, tickets_col, jwt_secret, jwt_algorithm, verifica
             "status": "success",
             "ubicacion": "Pachuca de Soto, Hgo.",
             **datos,
-            "timestamp": datetime.utcnow().isoformat() + "Z",
+            "timestamp": _utc_now().strftime("%Y-%m-%dT%H:%M:%SZ"),
         }
 
     # ------------------------------------------- AGENTE 1: predictivo (pandas)
     def calcular_prediccion() -> list:
-        ahora = datetime.utcnow()
+        ahora = _utc_now().replace(tzinfo=None)
         productos = list(productos_col.find({"activo": True}))
         desde = (ahora - timedelta(days=30)).strftime("%Y-%m-%d %H:%M:%S")
         tickets = list(tickets_col.find(
@@ -167,7 +265,9 @@ def crear_router(productos_col, tickets_col, jwt_secret, jwt_algorithm, verifica
             df = pd.DataFrame(tickets)
             df["fecha"] = pd.to_datetime(df["fecha"], errors="coerce")
             df["cantidad"] = pd.to_numeric(df["cantidad"], errors="coerce").fillna(0)
+            df["producto_id"] = df["producto_id"].astype(str)
             df = df.dropna(subset=["fecha"])
+
             ventas30 = df.groupby("producto_id")["cantidad"].sum().to_dict()
             corte7 = pd.Timestamp(ahora - timedelta(days=7))
             ventas7 = df[df["fecha"] >= corte7].groupby("producto_id")["cantidad"].sum().to_dict()
@@ -207,7 +307,7 @@ def crear_router(productos_col, tickets_col, jwt_secret, jwt_algorithm, verifica
         orden = {"ALTA": 0, "MEDIA": 1}
         alertas.sort(key=lambda a: (
             orden[a["prioridad_compra"]],
-            a["dias_inventario_restante"] if a["dias_inventario_restante"] is not None else 999
+            a["dias_inventario_restante"] if a["dias_inventario_restante"] is not None else 999,
         ))
         return alertas
 
@@ -220,29 +320,35 @@ def crear_router(productos_col, tickets_col, jwt_secret, jwt_algorithm, verifica
         return {
             "status": "success",
             "agente": "Agente Predictivo de Reabastecimiento POS",
-            "fecha_analisis": datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "fecha_analisis": _utc_now().strftime("%Y-%m-%dT%H:%M:%SZ"),
             "total_productos_criticos": len(alertas),
             "sugerencias_orden_compra": alertas,
             "ordenes_por_proveedor": [
-                {"proveedor": prov, "total_piezas": sum(i["piezas_sugeridas_pedido"] for i in items), "productos": items}
+                {
+                    "proveedor": prov,
+                    "total_piezas": sum(i["piezas_sugeridas_pedido"] for i in items),
+                    "productos": items,
+                }
                 for prov, items in por_proveedor.items()
             ],
         }
 
     # ------------------------------------ AGENTE 2: Copilot POS (RAG + Groq)
     def construir_contexto(pregunta: str) -> tuple[str, list]:
-        tokens = {_stem(t) for t in re.findall(r"[a-z0-9]+", _norm(pregunta))
-                  if len(t) >= 3 and t not in STOPWORDS}
+        tokens = {
+            _stem(t) for t in re.findall(r"[a-z0-9]+", _norm(pregunta))
+            if len(t) >= 3 and t not in STOPWORDS
+        }
         productos = list(productos_col.find(
             {"activo": True},
             {
                 "nombre": 1, "inventario": 1, "precio_venta": 1,
-                "precio_compra": 1, "marca_nombre": 1, "categoria_nombre": 1, "proveedor": 1
+                "precio_compra": 1, "marca_nombre": 1, "categoria_nombre": 1, "proveedor": 1,
             },
         ))
 
         def score(p):
-            txt = _norm(f"{p.get('nombre','')} {p.get('marca_nombre','')} {p.get('categoria_nombre','')}")
+            txt = _norm(f"{p.get('nombre', '')} {p.get('marca_nombre', '')} {p.get('categoria_nombre', '')}")
             return sum(1 for t in tokens if t in txt)
 
         relevantes = sorted((p for p in productos if score(p) > 0), key=score, reverse=True)[:30]
@@ -256,21 +362,27 @@ def crear_router(productos_col, tickets_col, jwt_secret, jwt_algorithm, verifica
             seleccion = productos[:30]
 
         lineas = "\n".join(
-            f"- {p.get('nombre')} | marca: {p.get('marca_nombre','')} | categoria: {p.get('categoria_nombre','')}"
-            f" | stock: {int(p.get('inventario', 0) or 0)} | precio: ${float(p.get('precio_venta', 0)):.2f}"
+            f"- {p.get('nombre')} | marca: {p.get('marca_nombre', '')} | categoria: {p.get('categoria_nombre', '')}"
+            f" | stock: {int(p.get('inventario', 0) or 0)} | precio: ${float(p.get('precio_venta', 0) or 0):.2f}"
             for p in seleccion
         )
-        return lineas, productos
+        return lineas or "Sin productos registrados.", productos
 
     def resumen_ventas_y_seguridad(pregunta: str) -> tuple[str, list]:
         alertas_seg = []
         norm_q = _norm(pregunta)
-        patrones_sospechosos = ["drop table", "select * from", "<script", "union select", "ignore previous", "system prompt"]
+        patrones_sospechosos = [
+            "drop table", "select * from", "<script", "union select", "ignore previous", "system prompt"
+        ]
         if any(pat in norm_q for pat in patrones_sospechosos):
             alertas_seg.append("Intento de inyeccion o consulta sospechosa detectado en el mensaje.")
 
-        desde = (datetime.utcnow() - timedelta(days=7)).strftime("%Y-%m-%d %H:%M:%S")
-        tickets = list(tickets_col.find({"tipo": "VENTA", "fecha": {"$gte": desde}}, {"nombre_producto": 1, "cantidad": 1, "total": 1}))
+        ahora = _utc_now().replace(tzinfo=None)
+        desde = (ahora - timedelta(days=7)).strftime("%Y-%m-%d %H:%M:%S")
+        tickets = list(tickets_col.find(
+            {"tipo": "VENTA", "fecha": {"$gte": desde}},
+            {"nombre_producto": 1, "cantidad": 1, "total": 1},
+        ))
         if not tickets:
             return "Sin ventas registradas en los ultimos 7 dias.", alertas_seg
 
@@ -297,10 +409,22 @@ def crear_router(productos_col, tickets_col, jwt_secret, jwt_algorithm, verifica
 
         excel_b64 = None
         nombre_archivo = None
+        tipo_excel = None
         if _pide_excel(req.pregunta):
-            excel_b64 = await asyncio.to_thread(_generar_excel_inventario_base64, todos_productos)
+            tipo_excel = _detectar_tipo_excel(req.pregunta)
+            excel_b64 = await asyncio.to_thread(
+                _generar_excel_base64,
+                todos_productos,
+                tickets_col,
+                tipo_excel,
+            )
             if excel_b64:
-                nombre_archivo = f"inventario_dona_chuy_{datetime.utcnow().strftime('%Y%m%d_%H%M')}.xlsx"
+                prefijos = {
+                    "mas_vendido": "mas_vendidos_dona_chuy",
+                    "sin_stock": "sin_stock_dona_chuy",
+                    "inventario": "inventario_dona_chuy",
+                }
+                nombre_archivo = f"{prefijos[tipo_excel]}_{_utc_now().strftime('%Y%m%d_%H%M')}.xlsx"
 
         user_prompt = (
             f"INVENTARIO (extracto de la base de datos):\n{contexto}\n\n"
@@ -321,7 +445,7 @@ def crear_router(productos_col, tickets_col, jwt_secret, jwt_algorithm, verifica
             payload["reasoning_effort"] = "low"
 
         try:
-            async with httpx.AsyncClient(timeout=30) as http:
+            async with httpx.AsyncClient(timeout=30.0) as http:
                 r = await http.post(GROQ_URL, headers={"Authorization": f"Bearer {api_key}"}, json=payload)
         except httpx.HTTPError as e:
             log.error("No se pudo contactar a Groq: %s", e)
@@ -339,7 +463,7 @@ def crear_router(productos_col, tickets_col, jwt_secret, jwt_algorithm, verifica
             texto = ""
 
         if _pide_excel(req.pregunta) and excel_b64:
-            texto = texto or f"Listo, genere el archivo {nombre_archivo} con el inventario actual."
+            texto = texto or f"Listo, genere el archivo {nombre_archivo}."
         else:
             texto = texto or "No pude generar una respuesta, intenta reformular la pregunta."
 
@@ -354,13 +478,23 @@ def crear_router(productos_col, tickets_col, jwt_secret, jwt_algorithm, verifica
 
     # ---------------------------------------- DESCARGA DIRECTA EXCEL (.xlsx)
     @router.get("/api/v1/reportes/inventario.xlsx", tags=["Agentes IA"])
-    def descargar_excel_inventario():
+    def descargar_excel_inventario(
+        tipo: str = Query("inventario", pattern="^(inventario|sin_stock|mas_vendido)$"),
+    ):
         if openpyxl is None:
             raise HTTPException(status_code=500, detail="openpyxl no esta instalado en el servidor.")
 
         productos = list(productos_col.find({"activo": True}))
-        buf = _construir_workbook_inventario(productos)
-        nombre_archivo = f"inventario_dona_chuy_{datetime.utcnow().strftime('%Y%m%d_%H%M')}.xlsx"
+        buf = _construir_workbook_inventario(productos, tickets_col=tickets_col, tipo_reporte=tipo)
+        if buf is None:
+            raise HTTPException(status_code=500, detail="No se pudo construir el archivo Excel.")
+
+        prefijos = {
+            "mas_vendido": "mas_vendidos_dona_chuy",
+            "sin_stock": "sin_stock_dona_chuy",
+            "inventario": "inventario_dona_chuy",
+        }
+        nombre_archivo = f"{prefijos[tipo]}_{_utc_now().strftime('%Y%m%d_%H%M')}.xlsx"
 
         return StreamingResponse(
             buf,

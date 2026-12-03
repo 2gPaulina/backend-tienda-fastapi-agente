@@ -5,7 +5,7 @@ import re
 import jwt
 import unicodedata
 from datetime import datetime, timedelta
-from typing import Optional, List, Union, Any
+from typing import Optional, List, Union, Any, Literal
 from fastapi import FastAPI, status, HTTPException, Depends, Header, Request, BackgroundTasks
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel, EmailStr, Field
@@ -14,7 +14,6 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 import dns.resolver
-from fastapi.middleware.cors import CORSMiddleware
 from agente_auditor import (
     router as agente_router,
     configurar_historial
@@ -22,7 +21,7 @@ from agente_auditor import (
 import firebase_admin
 from firebase_admin import credentials, auth
 import seguridad
-from typing import Optional, List, Union, Any, Literal
+import agentes
 
 
 if not firebase_admin._apps:
@@ -204,6 +203,10 @@ def verificar_permiso_encargado(authorization: Optional[str] = Header(None)):
 
 app.include_router(seguridad.crear_router(
     eventos_acceso_col, alertas_seguridad_col, usuarios_col, verificar_permiso_encargado
+))
+
+app.include_router(agentes.crear_router(
+    productos_col, tickets_col, JWT_SECRET, JWT_ALGORITHM, verificar_permiso_encargado
 ))
 
 # 5. ENDPOINT: PANTALLA DE TEST
@@ -396,14 +399,10 @@ def corte_caja_automatico(datos: CorteCajaRequest):
         "usuario_nombre": nombre,
         "usuario_correo": correo,
         "usuario_rol": rol,
-
         "total_calculado": total_calculado,
         "monto_efectivo_declarado": monto_declarado,
-
         "diferencia": diferencia,
-
         "observaciones": "Corte registrado para auditoría.",
-
         "fecha_corte": datetime.utcnow().strftime(
             "%Y-%m-%d %H:%M:%S"
         )
@@ -479,6 +478,7 @@ def listar_historial_agente():
         ejecuciones.append(doc)
 
     return ejecuciones
+
 # -------------------------------------------------------------
 # REGISTRAR CONSUMO PROPIO
 # -------------------------------------------------------------
@@ -710,75 +710,3 @@ def crear_distribuidor(dist: DistribuidorSchema, token_data: dict = Depends(veri
         raise HTTPException(status_code=400, detail=f"El distribuidor '{dist.nombre}' ya existe.")
     distribuidores_col.insert_one(dist.dict())
     return {"status": "success", "message": f"Distribuidor '{dist.nombre}' registrado correctamente."}
-
-# 10. MÓDULO DE MARCAS (PROTEGIDO Y ACTUALIZADO)
-@app.post("/marcas", tags=["Marcas"], status_code=status.HTTP_201_CREATED)
-def crear_marca(marca: MarcaSchema, token_data: dict = Depends(verificar_permiso_encargado)):
-    regex = crear_regex_insensible(marca.nombre)
-    existe = marcas_col.find_one({"nombre": {"$regex": regex, "$options": "i"}})
-    if existe:
-        raise HTTPException(
-            status_code=400, 
-            detail=f"La marca '{marca.nombre}' ya existe o es muy similar a '{existe['nombre']}'."
-        )
-    
-    nueva_marca = marca.dict(exclude={"id"})
-    marcas_col.insert_one(nueva_marca)
-    return {"status": "success", "message": f"Marca '{marca.nombre}' registrada correctamente."}
-
-@app.get("/marcas", tags=["Marcas"])
-def listar_marcas():
-    cursor = marcas_col.find()
-    return [
-        {
-            "_id": str(doc["_id"]),
-            "nombre": doc["nombre"],
-            "origen": doc.get("origen", ""),
-            "distribuidor": doc.get("distribuidor", ""),
-            "proveedor": doc.get("proveedor", "")
-        }
-        for doc in cursor
-    ]
-
-@app.put("/marcas/{nombre}", tags=["Marcas"])
-def actualizar_marca(nombre: str, marca: MarcaSchema, token_data: dict = Depends(verificar_permiso_encargado)):
-    regex = crear_regex_insensible(nombre)
-    resultado = marcas_col.update_one({"nombre": {"$regex": regex, "$options": "i"}}, {"$set": marca.dict(exclude={"id"})})
-    if resultado.matched_count == 0:
-        raise HTTPException(status_code=404, detail="La marca no existe.")
-    
-    if nombre != marca.nombre:
-        productos_col.update_many(
-            {"marca_nombre": {"$regex": regex, "$options": "i"}},
-            {"$set": {"marca_nombre": marca.nombre}}
-        )
-    return {"status": "success", "message": f"Marca '{nombre}' actualizada correctamente."}
-
-@app.delete("/marcas/{nombre}", tags=["Marcas"])
-def eliminar_marca(nombre: str, token_data: dict = Depends(verificar_permiso_encargado)):
-    regex = crear_regex_insensible(nombre)
-    
-    producto_asociado = productos_col.find_one({
-        "marca_nombre": {"$regex": regex, "$options": "i"},
-        "activo": True
-    })
-    
-    if producto_asociado:
-        raise HTTPException(
-            status_code=400, 
-            detail=f"No se puede eliminar la marca '{nombre}' porque tiene productos activos asociados (ej. '{producto_asociado['nombre']}')."
-        )
-    resultado = marcas_col.delete_one({"nombre": {"$regex": regex, "$options": "i"}})
-    if resultado.deleted_count == 0:
-        raise HTTPException(status_code=404, detail="La marca no existe.")
-        
-    return {"status": "success", "message": f"Marca '{nombre}' eliminada correctamente."}
-
-# 11. AGENTES DE IA + SERVICIOS REST EXTERNOS (ver agentes.py)
-from agentes import crear_router
-app.include_router(crear_router(productos_col, tickets_col, JWT_SECRET, JWT_ALGORITHM, verificar_permiso_encargado))
-
-if __name__ == "__main__":
-    import uvicorn
-    port = int(os.environ.get("PORT", 8000))
-    uvicorn.run("main:app", host="0.0.0.0", port=port, reload=True)
