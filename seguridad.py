@@ -1,0 +1,243 @@
+import os
+import json
+import requests
+from datetime import datetime, timedelta
+from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks
+from firebase_admin import auth
+
+# ---------- Configuración (variables de entorno de Render) ----------
+LLM_API_KEY = os.getenv("LLM_API_KEY")
+LLM_MODEL = os.getenv("LLM_MODEL", "openai/gpt-oss-20b")
+LLM_URL = os.getenv("LLM_URL", "https://api.groq.com/openai/v1/chat/completions")
+
+TELEGRAM_BOT_TOKEN = os.getenv("9199413620:AAFxVZc8xYQ5-sKnM6w2IYCNBtBKxLJ51wI")
+TELEGRAM_CHAT_ID = os.getenv("9199413620")
+
+_eventos = None
+_alertas = None
+_usuarios = None
+
+EVENTOS_GRAVES = {
+    "usuario_no_registrado", "correo_no_coincide",
+    "uid_no_coincide", "intento_bloqueado", "token_invalido"
+}
+
+
+def ahora():
+    return datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+
+
+# ---------- Análisis con IA ----------
+def analizar_con_ia(evento: dict, historial: list) -> dict:
+    prompt = (
+        "Eres un analista de seguridad de un sistema de punto de venta. "
+        "Analiza este evento de acceso y su historial reciente. "
+        "Responde SOLO un JSON con las llaves: "
+        "nivel_riesgo (bajo, medio, alto o critico), motivo, recomendacion.\n\n"
+        f"EVENTO: {json.dumps(evento, default=str, ensure_ascii=False)}\n"
+        f"HISTORIAL RECIENTE: {json.dumps(historial, default=str, ensure_ascii=False)}"
+    )
+    try:
+        r = requests.post(
+            LLM_URL,
+            headers={"Authorization": f"Bearer {LLM_API_KEY}"},
+            json={
+                "model": LLM_MODEL,
+                "messages": [{"role": "user", "content": prompt}],
+                "temperature": 0
+            },
+            timeout=30
+        )
+        if r.status_code != 200:
+            print(f"Error IA {r.status_code}: {r.text[:300]}")
+            r.raise_for_status()
+
+        texto = r.json()["choices"][0]["message"]["content"]
+        texto = texto.replace("```json", "").replace("```", "").strip()
+        resultado = json.loads(texto)
+
+        if resultado.get("nivel_riesgo") not in ("bajo", "medio", "alto", "critico"):
+            resultado["nivel_riesgo"] = "medio"
+        return resultado
+
+    except Exception as e:
+        print(f"Error al analizar con IA: {type(e).__name__}: {e}")
+        return {
+            "nivel_riesgo": "medio",
+            "motivo": "No se pudo obtener el análisis de la IA.",
+            "recomendacion": "Revisar el evento manualmente."
+        }
+
+
+# ---------- Telegram ----------
+def enviar_telegram(texto: str):
+    if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
+        print("Telegram no configurado")
+        return
+    try:
+        r = requests.post(
+            f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage",
+            json={"chat_id": TELEGRAM_CHAT_ID, "text": texto},
+            timeout=15
+        )
+        if r.status_code != 200:
+            print(f"Error Telegram {r.status_code}: {r.text[:300]}")
+    except Exception as e:
+        print(f"Error Telegram: {e}")
+
+
+# ---------- Eventos y alertas en MongoDB ----------
+def procesar_evento_sospechoso(evento: dict):
+    historial = list(
+        _eventos.find({"correo": evento.get("correo")}, {"_id": 0})
+        .sort("fecha", -1).limit(10)
+    )
+    analisis = analizar_con_ia(evento, historial)
+
+    alerta = {
+        "fecha": ahora(),
+        "evento": evento,
+        "nivel_riesgo": analisis.get("nivel_riesgo", "medio"),
+        "motivo": analisis.get("motivo", ""),
+        "recomendacion": analisis.get("recomendacion", ""),
+        "estado": "pendiente"
+    }
+    _alertas.insert_one(alerta)
+
+    enviar_telegram(
+        f"ALERTA DE SEGURIDAD\n"
+        f"Riesgo: {str(alerta['nivel_riesgo']).upper()}\n"
+        f"Evento: {evento.get('tipo')} | Usuario: {evento.get('correo')} | IP: {evento.get('ip')}\n"
+        f"Motivo: {alerta['motivo']}\n"
+        f"Recomendación: {alerta['recomendacion']}\n"
+        f"Revisa el panel para bloquear o ignorar."
+    )
+
+
+def reportar_evento(background: BackgroundTasks, tipo: str, correo: str, ip: str, detalle: str = ""):
+    """Guarda el evento y, si es sospechoso, lo manda a analizar en segundo plano."""
+    correo = (correo or "desconocido").lower()
+    evento = {"tipo": tipo, "correo": correo, "ip": ip, "detalle": detalle, "fecha": ahora()}
+
+    sospechoso = tipo in EVENTOS_GRAVES
+
+    if tipo == "login_exitoso":
+        ya_entro = _eventos.find_one({"correo": correo, "tipo": "login_exitoso"})
+        misma_ip = _eventos.find_one({"correo": correo, "tipo": "login_exitoso", "ip": ip})
+        if ya_entro and not misma_ip:
+            evento["tipo"] = "ip_nueva"
+            sospechoso = True
+
+    _eventos.insert_one(dict(evento))
+
+    # Muchos fallos en 10 minutos desde el mismo correo o IP
+    if tipo != "login_exitoso":
+        desde = (datetime.utcnow() - timedelta(minutes=10)).strftime("%Y-%m-%d %H:%M:%S")
+        fallos = _eventos.count_documents({
+            "tipo": {"$ne": "login_exitoso"},
+            "fecha": {"$gte": desde},
+            "$or": [{"correo": correo}, {"ip": ip}]
+        })
+        if fallos >= 3:
+            sospechoso = True
+            evento["detalle"] = f"{detalle} ({fallos} fallos en 10 min)"
+
+    if sospechoso:
+        background.add_task(procesar_evento_sospechoso, evento)
+
+
+def usuario_bloqueado(correo: str) -> bool:
+    u = _usuarios.find_one({"correo": (correo or "").lower()}, {"bloqueado": 1})
+    return bool(u and u.get("bloqueado"))
+
+
+# ---------- Endpoints para el panel ----------
+def crear_router(eventos_col, alertas_col, usuarios_col, verificar_encargado):
+    global _eventos, _alertas, _usuarios
+    _eventos, _alertas, _usuarios = eventos_col, alertas_col, usuarios_col
+
+    router = APIRouter(prefix="/seguridad", tags=["Seguridad"])
+
+    @router.get("/alertas")
+    def listar_alertas(limite: int = 100, token_data: dict = Depends(verificar_encargado)):
+        docs = _alertas.find().sort("fecha", -1).limit(limite)
+        salida = []
+        for d in docs:
+            d["_id"] = str(d["_id"])
+            salida.append(d)
+        return salida
+
+    @router.get("/usuarios")
+    def listar_usuarios(token_data: dict = Depends(verificar_encargado)):
+        return [
+            {"nombre": u.get("nombre"), "correo": u.get("correo"),
+             "rol": u.get("rol"), "bloqueado": bool(u.get("bloqueado"))}
+            for u in _usuarios.find()
+        ]
+
+    def _cambiar_bloqueo(correo: str, bloquear: bool, admin: dict):
+        correo = correo.lower()
+        if bloquear and correo == (admin.get("correo") or "").lower():
+            raise HTTPException(status_code=400, detail="No puedes bloquearte a ti mismo.")
+
+        usuario = _usuarios.find_one({"correo": correo})
+        if not usuario:
+            raise HTTPException(status_code=404, detail="Usuario no encontrado.")
+
+        _usuarios.update_one({"correo": correo}, {"$set": {
+            "bloqueado": bloquear,
+            "bloqueado_por": admin.get("correo") if bloquear else None,
+            "fecha_bloqueo": ahora() if bloquear else None
+        }})
+
+        # También en Firebase: deshabilita la cuenta y cierra sesiones activas
+        uid = usuario.get("firebase_uid")
+        if uid:
+            try:
+                auth.update_user(uid, disabled=bloquear)
+                if bloquear:
+                    auth.revoke_refresh_tokens(uid)
+            except Exception as e:
+                print(f"Aviso Firebase: {e}")
+
+        _eventos.insert_one({
+            "tipo": "usuario_bloqueado" if bloquear else "usuario_desbloqueado",
+            "correo": correo, "ip": "", "detalle": f"Por {admin.get('correo')}", "fecha": ahora()
+        })
+
+    @router.post("/usuarios/{correo}/bloquear")
+    def bloquear(correo: str, token_data: dict = Depends(verificar_encargado)):
+        _cambiar_bloqueo(correo, True, token_data)
+        return {"status": "success", "message": f"Usuario {correo} bloqueado."}
+
+    @router.post("/usuarios/{correo}/desbloquear")
+    def desbloquear(correo: str, token_data: dict = Depends(verificar_encargado)):
+        _cambiar_bloqueo(correo, False, token_data)
+        return {"status": "success", "message": f"Usuario {correo} desbloqueado."}
+
+    @router.post("/alertas/{alerta_id}/resolver")
+    def resolver_alerta(alerta_id: str, token_data: dict = Depends(verificar_encargado)):
+        from bson import ObjectId
+        try:
+            oid = ObjectId(alerta_id)
+        except Exception:
+            raise HTTPException(status_code=400, detail="ID de alerta inválido.")
+        _alertas.update_one({"_id": oid}, {"$set": {"estado": "revisada"}})
+        return {"status": "success"}
+
+    @router.post("/probar")
+    def probar(token_data: dict = Depends(verificar_encargado)):
+        """Prueba la IA y Telegram sin necesidad de un evento real."""
+        analisis = analizar_con_ia(
+            {"tipo": "prueba", "correo": "prueba@ejemplo.com", "ip": "0.0.0.0",
+             "detalle": "Evento de prueba"},
+            []
+        )
+        enviar_telegram(
+            f"Prueba de alertas\n"
+            f"Riesgo: {analisis.get('nivel_riesgo')}\n"
+            f"Motivo: {analisis.get('motivo')}"
+        )
+        return analisis
+
+    return router

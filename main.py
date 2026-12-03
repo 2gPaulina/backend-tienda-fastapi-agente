@@ -6,7 +6,7 @@ import jwt
 import unicodedata
 from datetime import datetime, timedelta
 from typing import Optional, List, Union, Any
-from fastapi import FastAPI, status, HTTPException, Depends, Header
+from fastapi import FastAPI, status, HTTPException, Depends, Header, Request, BackgroundTasks
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel, EmailStr, Field
 from pymongo import MongoClient
@@ -21,6 +21,7 @@ from agente_auditor import (
 )
 import firebase_admin
 from firebase_admin import credentials, auth
+import seguridad
 
 if not firebase_admin._apps:
 
@@ -91,6 +92,8 @@ try:
     cortes_caja_col = db["cortes_caja"]
     historial_agente_col = db["historial_agente"]
     configurar_historial(historial_agente_col)
+    eventos_acceso_col = db["eventos_acceso"]
+    alertas_seguridad_col = db["alertas_seguridad"]
     print("¡Conexión exitosa a MongoDB Atlas!")
 except Exception as e:
     print(f"Error al conectar a MongoDB Atlas: {e}")
@@ -183,18 +186,23 @@ def crear_access_token(data: dict, expires_delta: timedelta = timedelta(hours=2)
 def verificar_permiso_encargado(authorization: Optional[str] = Header(None)):
     if not authorization:
         raise HTTPException(status_code=401, detail="Token no proporcionado")
-    
+
     try:
-        # Quitamos el prefijo 'Bearer ' que manda Android
         token = authorization.split(" ")[1]
         payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
-        
-        # Validación estricta del rol guardado en la base de datos
-        if payload.get("rol") != "Encargado":
-            raise HTTPException(status_code=403, detail="No tienes permisos (Requiere Encargado)")
-        return payload
     except Exception:
         raise HTTPException(status_code=401, detail="Token inválido o expirado")
+
+    if seguridad.usuario_bloqueado(payload.get("correo")):
+        raise HTTPException(status_code=403, detail="Usuario bloqueado.")
+
+    if payload.get("rol") != "Encargado":
+        raise HTTPException(status_code=403, detail="No tienes permisos (Requiere Encargado)")
+    return payload
+
+app.include_router(seguridad.crear_router(
+    eventos_acceso_col, alertas_seguridad_col, usuarios_col, verificar_permiso_encargado
+))
 
 # 5. ENDPOINT: PANTALLA DE TEST
 @app.get("/", tags=["Test"])
@@ -214,97 +222,58 @@ def pantalla_de_test():
 
 
 @app.post("/auth/login", tags=["Autenticación"])
-def login_usuario(login_data: LoginRequest):
-
-    mensaje_publico = "No fue posible iniciar sesión. Verifica tus credenciales e inténtalo nuevamente."
+def login_usuario(login_data: LoginRequest, request: Request, background: BackgroundTasks):
+    ip = request.client.host if request.client else "desconocida"
 
     try:
-        # 1. Verificar el token de Firebase
-        decoded_token = auth.verify_id_token(
-            login_data.firebase_token,
-            check_revoked=True
-        )
-
+        decoded_token = auth.verify_id_token(login_data.firebase_token, check_revoked=True)
         firebase_uid = decoded_token.get("uid")
         correo = decoded_token.get("email")
 
         if not firebase_uid or not correo:
-            print("[SEGURIDAD] Intento de autenticación con información incompleta.")
-            raise HTTPException(
-                status_code=401,
-                detail=mensaje_publico
-            )
+            raise HTTPException(status_code=401, detail="El token de Firebase no contiene UID o correo.")
 
-        # 2. Buscar al usuario en MongoDB
-        usuario_db = usuarios_col.find_one({
-            "$or": [
-                {"firebase_uid": firebase_uid},
-                {"correo": correo}
-            ]
-        })
+        usuario_db = usuarios_col.find_one({"$or": [{"firebase_uid": firebase_uid}, {"correo": correo}]})
 
         if not usuario_db:
-            print("[SEGURIDAD] Intento de autenticación rechazado.")
-            raise HTTPException(
-                status_code=401,
-                detail=mensaje_publico
-            )
+            seguridad.reportar_evento(background, "usuario_no_registrado", correo, ip, "Correo válido en Firebase pero sin registro en MongoDB")
+            raise HTTPException(status_code=404, detail="No existe un usuario registrado con ese correo en MongoDB.")
 
-        # 3. Validar correo
-        correo_db = usuario_db.get("correo", "").strip().lower()
+        if usuario_db.get("bloqueado"):
+            seguridad.reportar_evento(background, "intento_bloqueado", correo, ip, "Usuario bloqueado intentó iniciar sesión")
+            raise HTTPException(status_code=403, detail="Usuario bloqueado. Contacta al administrador.")
 
-        if correo_db != correo.strip().lower():
-            print("[SEGURIDAD] Intento de autenticación rechazado.")
-            raise HTTPException(
-                status_code=401,
-                detail=mensaje_publico
-            )
+        if usuario_db.get("correo", "").strip().lower() != correo.strip().lower():
+            seguridad.reportar_evento(background, "correo_no_coincide", correo, ip)
+            raise HTTPException(status_code=403, detail="El correo de Firebase no coincide con MongoDB.")
 
-        # 4. Validar UID
-        uid_db = usuario_db.get("firebase_uid")
+        if usuario_db.get("firebase_uid") != firebase_uid:
+            seguridad.reportar_evento(background, "uid_no_coincide", correo, ip)
+            raise HTTPException(status_code=403, detail="El UID de Firebase no coincide con el registrado en MongoDB.")
 
-        if uid_db != firebase_uid:
-            print("[SEGURIDAD] Intento de autenticación rechazado.")
-            raise HTTPException(
-                status_code=401,
-                detail=mensaje_publico
-            )
-
-        # 5. Crear JWT de la aplicación
         payload = {
             "firebase_uid": firebase_uid,
             "nombre": usuario_db.get("nombre"),
             "correo": correo,
             "rol": usuario_db.get("rol")
         }
-
         token_jwt = crear_access_token(data=payload)
 
-        # 6. Respuesta exitosa
+        seguridad.reportar_evento(background, "login_exitoso", correo, ip)
+
         return {
             "status": "authenticated",
             "token_jwt": token_jwt,
-            "usuario": {
-                "nombre": payload["nombre"],
-                "correo": payload["correo"],
-                "rol": payload["rol"]
-            }
+            "usuario": {"nombre": payload["nombre"], "correo": payload["correo"], "rol": payload["rol"]}
         }
 
     except HTTPException:
         raise
 
     except Exception as e:
-        # El detalle técnico solamente queda en el servidor
-        print(
-            f"[ERROR INTERNO LOGIN] "
-            f"{type(e).__name__}: {e}"
-        )
-
-        raise HTTPException(
-            status_code=401,
-            detail=mensaje_publico
-        )
+        print(f"ERROR LOGIN FIREBASE/FASTAPI: {type(e).__name__}: {e}")
+        seguridad.reportar_evento(background, "token_invalido", "desconocido", ip, type(e).__name__)
+        raise HTTPException(status_code=401, detail="No fue posible validar la autenticación con Firebase.")
 
 
 # -------------------------------------------------------------
@@ -443,8 +412,7 @@ def corte_caja_automatico(datos: CorteCajaRequest):
 
 # HISTORIAL DE CORTES PARA EL ADMIN / ENCARGADO
 # -------------------------------------------------------------
-# HISTORIAL DE CORTES PARA EL ADMIN / ENCARGADO
-# -------------------------------------------------------------
+
 @app.get("/caja/cortes", tags=["Corte de Caja"])
 def listar_cortes_caja(
     fecha_inicio: Optional[str] = None,
