@@ -1,10 +1,19 @@
 import os
+<<<<<<< HEAD
+=======
+import json
+from pathlib import Path
+>>>>>>> cab00ce6397c0742e869bb07f7d3869dc1254f1b
 import re
 import jwt
 import unicodedata
 from datetime import datetime, timedelta
 from typing import Optional, List, Union, Any
+<<<<<<< HEAD
 from fastapi import FastAPI, status, HTTPException, Depends, Header
+=======
+from fastapi import FastAPI, status, HTTPException, Depends, Header, Request, BackgroundTasks
+>>>>>>> cab00ce6397c0742e869bb07f7d3869dc1254f1b
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel, EmailStr, Field
 from pymongo import MongoClient
@@ -12,6 +21,47 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 import dns.resolver
+<<<<<<< HEAD
+=======
+from fastapi.middleware.cors import CORSMiddleware
+from agente_auditor import (
+    router as agente_router,
+    configurar_historial
+)
+import firebase_admin
+from firebase_admin import credentials, auth
+import seguridad
+from typing import Optional, List, Union, Any, Literal
+
+
+if not firebase_admin._apps:
+
+    firebase_json = os.getenv("FIREBASE_CREDENTIALS_JSON")
+
+    if firebase_json:
+        cred = credentials.Certificate(json.loads(firebase_json))
+
+    else:
+        ruta_json = Path(__file__).resolve().parent / "credentials" / "puntoventagcp.json"
+
+        if not ruta_json.exists():
+            raise RuntimeError(
+                "No se encontraron las credenciales de Firebase."
+            )
+
+        cred = credentials.Certificate(str(ruta_json))
+
+    firebase_admin.initialize_app(cred)
+
+firebase_project = firebase_admin.get_app().project_id
+
+print("Firebase Admin inicializado correctamente")
+print("Proyecto Firebase conectado:", firebase_project)
+
+if firebase_project != "puntoventagcp-79db1":
+    raise RuntimeError("El proyecto Firebase no corresponde")
+
+>>>>>>> cab00ce6397c0742e869bb07f7d3869dc1254f1b
 
 # 1. INSTANCIAR FASTAPI
 app = FastAPI(
@@ -20,6 +70,11 @@ app = FastAPI(
     version="1.0"
 )
 
+<<<<<<< HEAD
+=======
+app.include_router(agente_router)
+
+>>>>>>> cab00ce6397c0742e869bb07f7d3869dc1254f1b
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],  # Permite conexiones desde cualquier origen web
@@ -50,6 +105,13 @@ try:
     historial_precios_col = db["historial_precios"]  # Auditoría de precios
     tickets_col = db["tickets"]
     cortes_caja_col = db["cortes_caja"]
+<<<<<<< HEAD
+=======
+    historial_agente_col = db["historial_agente"]
+    configurar_historial(historial_agente_col)
+    eventos_acceso_col = db["eventos_acceso"]
+    alertas_seguridad_col = db["alertas_seguridad"]
+>>>>>>> cab00ce6397c0742e869bb07f7d3869dc1254f1b
     print("¡Conexión exitosa a MongoDB Atlas!")
 except Exception as e:
     print(f"Error al conectar a MongoDB Atlas: {e}")
@@ -57,7 +119,12 @@ except Exception as e:
 # 3. MODELOS DE VALIDACIÓN DE DATOS (PYDANTIC)
 class LoginRequest(BaseModel):
     firebase_token: str
+<<<<<<< HEAD
     correo: str
+=======
+    class Config:
+        extra = "forbid"
+>>>>>>> cab00ce6397c0742e869bb07f7d3869dc1254f1b
 
 class CategoriaSchema(BaseModel):
     id: Optional[str] = Field(None, alias="_id")
@@ -96,6 +163,12 @@ class ProductoSchema(BaseModel):
     proveedor: Union[str, ProveedorSchema, dict, None] = "General"
     creado_por: Optional[str] = ""
     activo: bool = True
+<<<<<<< HEAD
+=======
+    prueba_calidad_aprobada: Optional[bool] = None
+    fecha_creacion: Optional[str] = None
+    fecha_actualizacion: Optional[str] = None
+>>>>>>> cab00ce6397c0742e869bb07f7d3869dc1254f1b
 
 class HistorialPrecioSchema(BaseModel):
     producto_id: str
@@ -107,6 +180,23 @@ class HistorialPrecioSchema(BaseModel):
     fecha_cambio: str
     modificado_por: str
 
+<<<<<<< HEAD
+=======
+class CorteCajaRequest(BaseModel):
+    correo: EmailStr
+    monto_efectivo_declarado: float = Field(..., ge=0)
+
+def numero(valor, defecto=0.0):
+    try:
+        if valor is None:
+            return defecto
+
+        return float(valor)
+
+    except (ValueError, TypeError):
+        return defecto
+
+>>>>>>> cab00ce6397c0742e869bb07f7d3869dc1254f1b
 # 4. FUNCIONES AUXILIARES PARA JWT, BÚSQUEDA Y CONTROL DE ACCESO
 def crear_regex_insensible(texto: str) -> str:
     """Genera una expresión regular insensible a mayúsculas, minúsculas y acentos"""
@@ -124,6 +214,7 @@ def crear_access_token(data: dict, expires_delta: timedelta = timedelta(hours=2)
 def verificar_permiso_encargado(authorization: Optional[str] = Header(None)):
     if not authorization:
         raise HTTPException(status_code=401, detail="Token no proporcionado")
+<<<<<<< HEAD
     
     try:
         # Quitamos el prefijo 'Bearer ' que manda Android
@@ -137,6 +228,26 @@ def verificar_permiso_encargado(authorization: Optional[str] = Header(None)):
     except Exception:
         raise HTTPException(status_code=401, detail="Token inválido o expirado")
 
+=======
+
+    try:
+        token = authorization.split(" ")[1]
+        payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
+    except Exception:
+        raise HTTPException(status_code=401, detail="Token inválido o expirado")
+
+    if seguridad.usuario_bloqueado(payload.get("correo")):
+        raise HTTPException(status_code=403, detail="Usuario bloqueado.")
+
+    if payload.get("rol") != "Encargado":
+        raise HTTPException(status_code=403, detail="No tienes permisos (Requiere Encargado)")
+    return payload
+
+app.include_router(seguridad.crear_router(
+    eventos_acceso_col, alertas_seguridad_col, usuarios_col, verificar_permiso_encargado
+))
+
+>>>>>>> cab00ce6397c0742e869bb07f7d3869dc1254f1b
 # 5. ENDPOINT: PANTALLA DE TEST
 @app.get("/", tags=["Test"])
 def pantalla_de_test():
@@ -149,6 +260,7 @@ def pantalla_de_test():
     }
 
 # 6. ENDPOINT: INICIO DE SESIÓN CON JWT
+<<<<<<< HEAD
 @app.post("/auth/login", tags=["Autenticación"])
 def login_usuario(login_data: LoginRequest):
     usuario_db = usuarios_col.find_one({"correo": login_data.correo})
@@ -175,6 +287,80 @@ def login_usuario(login_data: LoginRequest):
             "rol": payload["rol"]
         }
     }
+=======
+# -------------------------------------------------------------
+# AUTENTICACIÓN CON FIREBASE + MONGODB + JWT
+# -------------------------------------------------------------
+
+
+@app.post("/auth/login", tags=["Autenticación"])
+def login_usuario(login_data: LoginRequest, request: Request, background: BackgroundTasks):
+    ip = request.client.host if request.client else "desconocida"
+
+    try:
+        decoded_token = auth.verify_id_token(login_data.firebase_token, check_revoked=True)
+        firebase_uid = decoded_token.get("uid")
+        correo = decoded_token.get("email")
+
+        if not firebase_uid or not correo:
+            raise HTTPException(status_code=401, detail="El token de Firebase no contiene UID o correo.")
+
+        usuario_db = usuarios_col.find_one({"$or": [{"firebase_uid": firebase_uid}, {"correo": correo}]})
+
+        if not usuario_db:
+            seguridad.reportar_evento(background, "usuario_no_registrado", correo, ip, "Correo válido en Firebase pero sin registro en MongoDB")
+            raise HTTPException(status_code=404, detail="No existe un usuario registrado con ese correo en MongoDB.")
+
+        if usuario_db.get("bloqueado"):
+            seguridad.reportar_evento(background, "intento_bloqueado", correo, ip, "Usuario bloqueado intentó iniciar sesión")
+            raise HTTPException(status_code=403, detail="Usuario bloqueado. Contacta al administrador.")
+
+        if usuario_db.get("correo", "").strip().lower() != correo.strip().lower():
+            seguridad.reportar_evento(background, "correo_no_coincide", correo, ip)
+            raise HTTPException(status_code=403, detail="El correo de Firebase no coincide con MongoDB.")
+
+        if usuario_db.get("firebase_uid") != firebase_uid:
+            seguridad.reportar_evento(background, "uid_no_coincide", correo, ip)
+            raise HTTPException(status_code=403, detail="El UID de Firebase no coincide con el registrado en MongoDB.")
+
+        payload = {
+            "firebase_uid": firebase_uid,
+            "nombre": usuario_db.get("nombre"),
+            "correo": correo,
+            "rol": usuario_db.get("rol")
+        }
+        token_jwt = crear_access_token(data=payload)
+
+        seguridad.reportar_evento(background, "login_exitoso", correo, ip)
+
+        return {
+            "status": "authenticated",
+            "token_jwt": token_jwt,
+            "usuario": {"nombre": payload["nombre"], "correo": payload["correo"], "rol": payload["rol"]}
+        }
+
+    except HTTPException:
+        raise
+
+    except Exception as e:
+        print(f"ERROR LOGIN FIREBASE/FASTAPI: {type(e).__name__}: {e}")
+        seguridad.reportar_evento(background, "token_invalido", "desconocido", ip, type(e).__name__)
+        raise HTTPException(status_code=401, detail="No fue posible validar la autenticación con Firebase.")
+
+
+class IntentoFallidoRequest(BaseModel):
+    correo: str = Field(..., max_length=120)
+    motivo: Literal["credenciales_incorrectas", "user-disabled"] = "credenciales_incorrectas"
+    class Config:
+        extra = "forbid"
+
+@app.post("/auth/intento-fallido", tags=["Autenticación"])
+def reportar_intento_fallido(datos: IntentoFallidoRequest, request: Request, background: BackgroundTasks):
+    ip = request.client.host if request.client else "desconocida"
+    tipo = "intento_bloqueado" if datos.motivo == "user-disabled" else "login_fallido"
+    seguridad.reportar_evento(background, tipo, datos.correo, ip, f"Motivo: {datos.motivo}")
+    return {"status": "recibido"}
+>>>>>>> cab00ce6397c0742e869bb07f7d3869dc1254f1b
 
 # -------------------------------------------------------------
 # REGISTRAR VENTA
@@ -235,6 +421,7 @@ def realizar_venta_producto(venta_req: dict):
 # -------------------------------------------------------------
 # CORTE DE CAJA (BÚSQUEDA A PRUEBA DE FALLOS)
 # -------------------------------------------------------------
+<<<<<<< HEAD
 @app.get("/caja/corte-automatico", tags=["Corte de Caja"])
 def corte_caja_automatico(correo: str):
     usuario_db = usuarios_col.find_one({"correo": correo})
@@ -254,12 +441,38 @@ def corte_caja_automatico(correo: str):
             "total_acumulado": 0.0
         }
         
+=======
+@app.post("/caja/corte-automatico", tags=["Corte de Caja"])
+def corte_caja_automatico(datos: CorteCajaRequest):
+
+    correo = datos.correo
+    monto_declarado = datos.monto_efectivo_declarado
+
+    usuario_db = usuarios_col.find_one({"correo": correo})
+
+    if not usuario_db:
+        raise HTTPException(
+            status_code=404,
+            detail="Usuario no encontrado."
+        )
+
+    nombre = usuario_db.get("nombre", "Empleado")
+    rol = usuario_db.get("rol", "Empleado")
+
+    if rol == "Encargado":
+        return {
+            "status": "skipped",
+            "message": "El encargado no realiza ventas directas."
+        }
+
+>>>>>>> cab00ce6397c0742e869bb07f7d3869dc1254f1b
     filtro_tickets = {
         "$or": [
             {"vendedor_correo": correo},
             {"correo_vendedor": correo},
             {"vendedor": correo}
         ],
+<<<<<<< HEAD
         "procesado_en_corte": False, 
         "tipo": "VENTA"              
     }
@@ -274,10 +487,26 @@ def corte_caja_automatico(correo: str):
         except (ValueError, TypeError):
             pass
             
+=======
+        "procesado_en_corte": False,
+        "tipo": "VENTA"
+    }
+
+    tickets = list(tickets_col.find(filtro_tickets))
+
+    total_calculado = sum(
+        numero(t.get("total"))
+        for t in tickets
+    )
+
+    diferencia = monto_declarado - total_calculado
+
+>>>>>>> cab00ce6397c0742e869bb07f7d3869dc1254f1b
     corte_data = {
         "usuario_nombre": nombre,
         "usuario_correo": correo,
         "usuario_rol": rol,
+<<<<<<< HEAD
         "monto_efectivo_declarado": total_efectivo,
         "total_calculado": total_efectivo,
         "observaciones": "Corte automático generado al cerrar sesión",
@@ -310,6 +539,92 @@ def listar_cortes_caja():
     return cortes
 
 # -------------------------------------------------------------
+=======
+
+        "total_calculado": total_calculado,
+        "monto_efectivo_declarado": monto_declarado,
+
+        "diferencia": diferencia,
+
+        "observaciones": "Corte registrado para auditoría.",
+
+        "fecha_corte": datetime.utcnow().strftime(
+            "%Y-%m-%d %H:%M:%S"
+        )
+    }
+
+    cortes_caja_col.insert_one(corte_data)
+
+    if tickets:
+        tickets_col.update_many(
+            {"_id": {"$in": [t["_id"] for t in tickets]}},
+            {"$set": {"procesado_en_corte": True}}
+        )
+
+    return {
+        "status": "success",
+        "usuario": nombre,
+        "total_calculado": total_calculado,
+        "monto_declarado": monto_declarado,
+        "diferencia": diferencia
+    }
+
+# HISTORIAL DE CORTES PARA EL ADMIN / ENCARGADO
+# -------------------------------------------------------------
+
+@app.get("/caja/cortes", tags=["Corte de Caja"])
+def listar_cortes_caja(
+    fecha_inicio: Optional[str] = None,
+    fecha_fin: Optional[str] = None
+):
+    filtro = {}
+
+    # Filtro por fechas
+    if fecha_inicio or fecha_fin:
+        filtro["fecha_corte"] = {}
+
+        if fecha_inicio:
+            filtro["fecha_corte"]["$gte"] = fecha_inicio + " 00:00:00"
+
+        if fecha_fin:
+            filtro["fecha_corte"]["$lte"] = fecha_fin + " 23:59:59"
+
+    cursor = (
+        cortes_caja_col
+        .find(filtro)
+        .sort("fecha_corte", -1)
+    )
+
+    cortes = []
+
+    for doc in cursor:
+        doc["_id"] = str(doc["_id"])
+        cortes.append(doc)
+
+    return cortes
+
+# -------------------------------------------------------------
+# HISTORIAL DE EJECUCIONES DEL AGENTE
+# -------------------------------------------------------------
+@app.get("/agente/historial", tags=["Agente"])
+def listar_historial_agente():
+
+    cursor = (
+        historial_agente_col
+        .find({}, {"fecha_ejecucion": 0})
+        .sort("fecha_ejecucion", -1)
+        .limit(200)
+    )
+
+    ejecuciones = []
+
+    for doc in cursor:
+        doc["_id"] = str(doc["_id"])
+        ejecuciones.append(doc)
+
+    return ejecuciones
+# -------------------------------------------------------------
+>>>>>>> cab00ce6397c0742e869bb07f7d3869dc1254f1b
 # REGISTRAR CONSUMO PROPIO
 # -------------------------------------------------------------
 @app.post("/consumo-propio", tags=["Productos"])
