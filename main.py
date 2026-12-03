@@ -1,19 +1,12 @@
 import os
-<<<<<<< HEAD
-=======
 import json
 from pathlib import Path
->>>>>>> cab00ce6397c0742e869bb07f7d3869dc1254f1b
 import re
 import jwt
 import unicodedata
 from datetime import datetime, timedelta
-from typing import Optional, List, Union, Any
-<<<<<<< HEAD
-from fastapi import FastAPI, status, HTTPException, Depends, Header
-=======
+from typing import Optional, List, Union, Any, Literal
 from fastapi import FastAPI, status, HTTPException, Depends, Header, Request, BackgroundTasks
->>>>>>> cab00ce6397c0742e869bb07f7d3869dc1254f1b
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel, EmailStr, Field
 from pymongo import MongoClient
@@ -21,9 +14,6 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 import dns.resolver
-<<<<<<< HEAD
-=======
-from fastapi.middleware.cors import CORSMiddleware
 from agente_auditor import (
     router as agente_router,
     configurar_historial
@@ -31,7 +21,7 @@ from agente_auditor import (
 import firebase_admin
 from firebase_admin import credentials, auth
 import seguridad
-from typing import Optional, List, Union, Any, Literal
+import agentes
 
 
 if not firebase_admin._apps:
@@ -61,7 +51,6 @@ print("Proyecto Firebase conectado:", firebase_project)
 if firebase_project != "puntoventagcp-79db1":
     raise RuntimeError("El proyecto Firebase no corresponde")
 
->>>>>>> cab00ce6397c0742e869bb07f7d3869dc1254f1b
 
 # 1. INSTANCIAR FASTAPI
 app = FastAPI(
@@ -70,11 +59,8 @@ app = FastAPI(
     version="1.0"
 )
 
-<<<<<<< HEAD
-=======
 app.include_router(agente_router)
 
->>>>>>> cab00ce6397c0742e869bb07f7d3869dc1254f1b
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],  # Permite conexiones desde cualquier origen web
@@ -105,13 +91,10 @@ try:
     historial_precios_col = db["historial_precios"]  # Auditoría de precios
     tickets_col = db["tickets"]
     cortes_caja_col = db["cortes_caja"]
-<<<<<<< HEAD
-=======
     historial_agente_col = db["historial_agente"]
     configurar_historial(historial_agente_col)
     eventos_acceso_col = db["eventos_acceso"]
     alertas_seguridad_col = db["alertas_seguridad"]
->>>>>>> cab00ce6397c0742e869bb07f7d3869dc1254f1b
     print("¡Conexión exitosa a MongoDB Atlas!")
 except Exception as e:
     print(f"Error al conectar a MongoDB Atlas: {e}")
@@ -119,12 +102,8 @@ except Exception as e:
 # 3. MODELOS DE VALIDACIÓN DE DATOS (PYDANTIC)
 class LoginRequest(BaseModel):
     firebase_token: str
-<<<<<<< HEAD
-    correo: str
-=======
     class Config:
         extra = "forbid"
->>>>>>> cab00ce6397c0742e869bb07f7d3869dc1254f1b
 
 class CategoriaSchema(BaseModel):
     id: Optional[str] = Field(None, alias="_id")
@@ -163,12 +142,9 @@ class ProductoSchema(BaseModel):
     proveedor: Union[str, ProveedorSchema, dict, None] = "General"
     creado_por: Optional[str] = ""
     activo: bool = True
-<<<<<<< HEAD
-=======
     prueba_calidad_aprobada: Optional[bool] = None
     fecha_creacion: Optional[str] = None
     fecha_actualizacion: Optional[str] = None
->>>>>>> cab00ce6397c0742e869bb07f7d3869dc1254f1b
 
 class HistorialPrecioSchema(BaseModel):
     producto_id: str
@@ -180,8 +156,6 @@ class HistorialPrecioSchema(BaseModel):
     fecha_cambio: str
     modificado_por: str
 
-<<<<<<< HEAD
-=======
 class CorteCajaRequest(BaseModel):
     correo: EmailStr
     monto_efectivo_declarado: float = Field(..., ge=0)
@@ -196,7 +170,6 @@ def numero(valor, defecto=0.0):
     except (ValueError, TypeError):
         return defecto
 
->>>>>>> cab00ce6397c0742e869bb07f7d3869dc1254f1b
 # 4. FUNCIONES AUXILIARES PARA JWT, BÚSQUEDA Y CONTROL DE ACCESO
 def crear_regex_insensible(texto: str) -> str:
     """Genera una expresión regular insensible a mayúsculas, minúsculas y acentos"""
@@ -214,21 +187,6 @@ def crear_access_token(data: dict, expires_delta: timedelta = timedelta(hours=2)
 def verificar_permiso_encargado(authorization: Optional[str] = Header(None)):
     if not authorization:
         raise HTTPException(status_code=401, detail="Token no proporcionado")
-<<<<<<< HEAD
-    
-    try:
-        # Quitamos el prefijo 'Bearer ' que manda Android
-        token = authorization.split(" ")[1]
-        payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
-        
-        # Validación estricta del rol guardado en la base de datos
-        if payload.get("rol") != "Encargado":
-            raise HTTPException(status_code=403, detail="No tienes permisos (Requiere Encargado)")
-        return payload
-    except Exception:
-        raise HTTPException(status_code=401, detail="Token inválido o expirado")
-
-=======
 
     try:
         token = authorization.split(" ")[1]
@@ -247,7 +205,10 @@ app.include_router(seguridad.crear_router(
     eventos_acceso_col, alertas_seguridad_col, usuarios_col, verificar_permiso_encargado
 ))
 
->>>>>>> cab00ce6397c0742e869bb07f7d3869dc1254f1b
+app.include_router(agentes.crear_router(
+    productos_col, tickets_col, JWT_SECRET, JWT_ALGORITHM, verificar_permiso_encargado
+))
+
 # 5. ENDPOINT: PANTALLA DE TEST
 @app.get("/", tags=["Test"])
 def pantalla_de_test():
@@ -260,34 +221,6 @@ def pantalla_de_test():
     }
 
 # 6. ENDPOINT: INICIO DE SESIÓN CON JWT
-<<<<<<< HEAD
-@app.post("/auth/login", tags=["Autenticación"])
-def login_usuario(login_data: LoginRequest):
-    usuario_db = usuarios_col.find_one({"correo": login_data.correo})
-    
-    if not usuario_db:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="El usuario no se encuentra registrado en la base de datos de la tienda."
-        )
-        
-    payload = {
-        "firebase_uid": usuario_db.get("firebase_uid"),
-        "nombre": usuario_db.get("nombre"),
-        "correo": usuario_db.get("correo"),
-        "rol": usuario_db.get("rol")  
-    }
-    
-    token_jwt = crear_access_token(data=payload)
-    return {
-        "status": "authenticated",
-        "token_jwt": token_jwt,
-        "usuario": {
-            "nombre": payload["nombre"],
-            "rol": payload["rol"]
-        }
-    }
-=======
 # -------------------------------------------------------------
 # AUTENTICACIÓN CON FIREBASE + MONGODB + JWT
 # -------------------------------------------------------------
@@ -360,7 +293,6 @@ def reportar_intento_fallido(datos: IntentoFallidoRequest, request: Request, bac
     tipo = "intento_bloqueado" if datos.motivo == "user-disabled" else "login_fallido"
     seguridad.reportar_evento(background, tipo, datos.correo, ip, f"Motivo: {datos.motivo}")
     return {"status": "recibido"}
->>>>>>> cab00ce6397c0742e869bb07f7d3869dc1254f1b
 
 # -------------------------------------------------------------
 # REGISTRAR VENTA
@@ -421,27 +353,6 @@ def realizar_venta_producto(venta_req: dict):
 # -------------------------------------------------------------
 # CORTE DE CAJA (BÚSQUEDA A PRUEBA DE FALLOS)
 # -------------------------------------------------------------
-<<<<<<< HEAD
-@app.get("/caja/corte-automatico", tags=["Corte de Caja"])
-def corte_caja_automatico(correo: str):
-    usuario_db = usuarios_col.find_one({"correo": correo})
-    
-    if not usuario_db:
-        nombre = "Carlos Mendoza"
-        rol = "Empleado"
-    else:
-        rol = usuario_db.get("rol", "Cajero")
-        nombre = usuario_db.get("nombre", "Empleado")
-        
-    if rol == "Encargado":
-        return {
-            "status": "skipped",
-            "message": f"El usuario {nombre} es Encargado. No realiza ventas directas.",
-            "rol": rol,
-            "total_acumulado": 0.0
-        }
-        
-=======
 @app.post("/caja/corte-automatico", tags=["Corte de Caja"])
 def corte_caja_automatico(datos: CorteCajaRequest):
 
@@ -465,29 +376,12 @@ def corte_caja_automatico(datos: CorteCajaRequest):
             "message": "El encargado no realiza ventas directas."
         }
 
->>>>>>> cab00ce6397c0742e869bb07f7d3869dc1254f1b
     filtro_tickets = {
         "$or": [
             {"vendedor_correo": correo},
             {"correo_vendedor": correo},
             {"vendedor": correo}
         ],
-<<<<<<< HEAD
-        "procesado_en_corte": False, 
-        "tipo": "VENTA"              
-    }
-    tickets_pendientes = list(tickets_col.find(filtro_tickets))
-    total_efectivo = 0.0
-    ids_tickets_a_cerrar = []
-    
-    for ticket in tickets_pendientes:
-        try:
-            total_efectivo += float(ticket.get("total", 0.0))
-            ids_tickets_a_cerrar.append(ticket["_id"])
-        except (ValueError, TypeError):
-            pass
-            
-=======
         "procesado_en_corte": False,
         "tipo": "VENTA"
     }
@@ -501,53 +395,14 @@ def corte_caja_automatico(datos: CorteCajaRequest):
 
     diferencia = monto_declarado - total_calculado
 
->>>>>>> cab00ce6397c0742e869bb07f7d3869dc1254f1b
     corte_data = {
         "usuario_nombre": nombre,
         "usuario_correo": correo,
         "usuario_rol": rol,
-<<<<<<< HEAD
-        "monto_efectivo_declarado": total_efectivo,
-        "total_calculado": total_efectivo,
-        "observaciones": "Corte automático generado al cerrar sesión",
-        "fecha_corte": datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
-    }
-    cortes_caja_col.insert_one(corte_data)
-    
-    if ids_tickets_a_cerrar:
-        tickets_col.update_many(
-            {"_id": {"$in": ids_tickets_a_cerrar}},
-            {"$set": {"procesado_en_corte": True}}
-        )
-    
-    return {
-        "status": "success",
-        "message": f"Corte de caja registrado para {nombre}.",
-        "rol": rol,
-        "total_acumulado": total_efectivo
-    }
-
-# HISTORIAL DE CORTES PARA EL ADMIN / ENCARGADO
-@app.get("/caja/cortes", tags=["Corte de Caja"])
-def listar_cortes_caja():
-    """Muestra la lista de cortes guardados"""
-    cursor = cortes_caja_col.find()
-    cortes = []
-    for doc in cursor:
-        doc["_id"] = str(doc["_id"])
-        cortes.append(doc)
-    return cortes
-
-# -------------------------------------------------------------
-=======
-
         "total_calculado": total_calculado,
         "monto_efectivo_declarado": monto_declarado,
-
         "diferencia": diferencia,
-
         "observaciones": "Corte registrado para auditoría.",
-
         "fecha_corte": datetime.utcnow().strftime(
             "%Y-%m-%d %H:%M:%S"
         )
@@ -623,8 +478,8 @@ def listar_historial_agente():
         ejecuciones.append(doc)
 
     return ejecuciones
+
 # -------------------------------------------------------------
->>>>>>> cab00ce6397c0742e869bb07f7d3869dc1254f1b
 # REGISTRAR CONSUMO PROPIO
 # -------------------------------------------------------------
 @app.post("/consumo-propio", tags=["Productos"])
@@ -855,75 +710,3 @@ def crear_distribuidor(dist: DistribuidorSchema, token_data: dict = Depends(veri
         raise HTTPException(status_code=400, detail=f"El distribuidor '{dist.nombre}' ya existe.")
     distribuidores_col.insert_one(dist.dict())
     return {"status": "success", "message": f"Distribuidor '{dist.nombre}' registrado correctamente."}
-
-# 10. MÓDULO DE MARCAS (PROTEGIDO Y ACTUALIZADO)
-@app.post("/marcas", tags=["Marcas"], status_code=status.HTTP_201_CREATED)
-def crear_marca(marca: MarcaSchema, token_data: dict = Depends(verificar_permiso_encargado)):
-    regex = crear_regex_insensible(marca.nombre)
-    existe = marcas_col.find_one({"nombre": {"$regex": regex, "$options": "i"}})
-    if existe:
-        raise HTTPException(
-            status_code=400, 
-            detail=f"La marca '{marca.nombre}' ya existe o es muy similar a '{existe['nombre']}'."
-        )
-    
-    nueva_marca = marca.dict(exclude={"id"})
-    marcas_col.insert_one(nueva_marca)
-    return {"status": "success", "message": f"Marca '{marca.nombre}' registrada correctamente."}
-
-@app.get("/marcas", tags=["Marcas"])
-def listar_marcas():
-    cursor = marcas_col.find()
-    return [
-        {
-            "_id": str(doc["_id"]),
-            "nombre": doc["nombre"],
-            "origen": doc.get("origen", ""),
-            "distribuidor": doc.get("distribuidor", ""),
-            "proveedor": doc.get("proveedor", "")
-        }
-        for doc in cursor
-    ]
-
-@app.put("/marcas/{nombre}", tags=["Marcas"])
-def actualizar_marca(nombre: str, marca: MarcaSchema, token_data: dict = Depends(verificar_permiso_encargado)):
-    regex = crear_regex_insensible(nombre)
-    resultado = marcas_col.update_one({"nombre": {"$regex": regex, "$options": "i"}}, {"$set": marca.dict(exclude={"id"})})
-    if resultado.matched_count == 0:
-        raise HTTPException(status_code=404, detail="La marca no existe.")
-    
-    if nombre != marca.nombre:
-        productos_col.update_many(
-            {"marca_nombre": {"$regex": regex, "$options": "i"}},
-            {"$set": {"marca_nombre": marca.nombre}}
-        )
-    return {"status": "success", "message": f"Marca '{nombre}' actualizada correctamente."}
-
-@app.delete("/marcas/{nombre}", tags=["Marcas"])
-def eliminar_marca(nombre: str, token_data: dict = Depends(verificar_permiso_encargado)):
-    regex = crear_regex_insensible(nombre)
-    
-    producto_asociado = productos_col.find_one({
-        "marca_nombre": {"$regex": regex, "$options": "i"},
-        "activo": True
-    })
-    
-    if producto_asociado:
-        raise HTTPException(
-            status_code=400, 
-            detail=f"No se puede eliminar la marca '{nombre}' porque tiene productos activos asociados (ej. '{producto_asociado['nombre']}')."
-        )
-    resultado = marcas_col.delete_one({"nombre": {"$regex": regex, "$options": "i"}})
-    if resultado.deleted_count == 0:
-        raise HTTPException(status_code=404, detail="La marca no existe.")
-        
-    return {"status": "success", "message": f"Marca '{nombre}' eliminada correctamente."}
-
-# 11. AGENTES DE IA + SERVICIOS REST EXTERNOS (ver agentes.py)
-from agentes import crear_router
-app.include_router(crear_router(productos_col, tickets_col, JWT_SECRET, JWT_ALGORITHM, verificar_permiso_encargado))
-
-if __name__ == "__main__":
-    import uvicorn
-    port = int(os.environ.get("PORT", 8000))
-    uvicorn.run("main:app", host="0.0.0.0", port=port, reload=True)
