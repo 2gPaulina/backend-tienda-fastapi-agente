@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks
 from firebase_admin import auth
 
 # ---------- Configuración (variables de entorno de Render) ----------
+# Aquí van los NOMBRES de las variables, nunca sus valores.
 LLM_API_KEY = os.getenv("LLM_API_KEY")
 LLM_MODEL = os.getenv("LLM_MODEL", "openai/gpt-oss-20b")
 LLM_URL = os.getenv("LLM_URL", "https://api.groq.com/openai/v1/chat/completions")
@@ -22,20 +23,59 @@ EVENTOS_GRAVES = {
     "uid_no_coincide", "intento_bloqueado", "token_invalido"
 }
 
+# Textos sencillos para que la IA entienda el evento y lo explique sin tecnicismos
+DESCRIPCIONES = {
+    "login_fallido": "Alguien intentó entrar con una contraseña incorrecta",
+    "usuario_no_registrado": "Alguien intentó entrar con una cuenta que no está dada de alta en la tienda",
+    "correo_no_coincide": "Los datos de una cuenta no coinciden con los registrados",
+    "uid_no_coincide": "Los datos de una cuenta no coinciden con los registrados",
+    "intento_bloqueado": "Una cuenta bloqueada intentó entrar",
+    "token_invalido": "Alguien intentó entrar con datos no válidos",
+    "ip_nueva": "Alguien entró desde un lugar o una red que no se había usado antes",
+    "prueba": "Mensaje de prueba del sistema",
+}
+
 
 def ahora():
     return datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
 
 
+def _corto(texto, limite=180):
+    texto = str(texto or "").strip()
+    return texto if len(texto) <= limite else texto[:limite].rstrip() + "..."
+
+
 # ---------- Análisis con IA ----------
 def analizar_con_ia(evento: dict, historial: list) -> dict:
+    evento_legible = {
+        "que_paso": DESCRIPCIONES.get(evento.get("tipo"), "Actividad de acceso poco común"),
+        "cuenta": evento.get("correo"),
+        "detalle": evento.get("detalle"),
+        "fecha": evento.get("fecha"),
+    }
+    historial_legible = [
+        {"que_paso": DESCRIPCIONES.get(h.get("tipo"), h.get("tipo")), "fecha": h.get("fecha")}
+        for h in historial
+    ]
+
     prompt = (
-        "Eres un analista de seguridad de un sistema de punto de venta. "
-        "Analiza este evento de acceso y su historial reciente. "
-        "Responde SOLO un JSON con las llaves: "
-        "nivel_riesgo (bajo, medio, alto o critico), motivo, recomendacion.\n\n"
-        f"EVENTO: {json.dumps(evento, default=str, ensure_ascii=False)}\n"
-        f"HISTORIAL RECIENTE: {json.dumps(historial, default=str, ensure_ascii=False)}"
+        "Eres el asistente de una tiendita pequeña. Le vas a explicar un aviso de acceso "
+        "a su dueño, que NO sabe de computación ni de seguridad.\n"
+        "Reglas:\n"
+        "- Español sencillo y neutro, como si hablaras con alguien que no sabe de tecnología.\n"
+        "- No uses palabras técnicas (nada de fuerza bruta, IP, MFA, token, logs, credenciales, "
+        "anomalías, políticas, autenticación).\n"
+        "- No exageres ni alarmes. No inventes nada que no esté en los datos.\n"
+        "- Usa riesgo bajo si pasó pocas veces y pudo ser un error; medio si se repite; "
+        "alto solo si hay muchos intentos seguidos o algo claramente raro.\n"
+        "Responde SOLO un JSON con estas llaves:\n"
+        "nivel_riesgo (bajo, medio, alto o critico),\n"
+        "motivo (máximo 20 palabras: qué pasó, dicho de forma simple),\n"
+        "recomendacion (máximo 20 palabras, UNA sola acción simple. Ejemplos: "
+        "'No hace falta hacer nada por ahora.', 'Conviene estar pendiente de esta cuenta.', "
+        "'Conviene bloquear esta cuenta desde el panel.').\n\n"
+        f"AVISO: {json.dumps(evento_legible, default=str, ensure_ascii=False)}\n"
+        f"AVISOS ANTERIORES DE ESA CUENTA: {json.dumps(historial_legible, default=str, ensure_ascii=False)}"
     )
     try:
         r = requests.post(
@@ -58,14 +98,16 @@ def analizar_con_ia(evento: dict, historial: list) -> dict:
 
         if resultado.get("nivel_riesgo") not in ("bajo", "medio", "alto", "critico"):
             resultado["nivel_riesgo"] = "medio"
+        resultado["motivo"] = _corto(resultado.get("motivo"))
+        resultado["recomendacion"] = _corto(resultado.get("recomendacion"))
         return resultado
 
     except Exception as e:
         print(f"Error al analizar con IA: {type(e).__name__}: {e}")
         return {
             "nivel_riesgo": "medio",
-            "motivo": "No se pudo obtener el análisis de la IA.",
-            "recomendacion": "Revisar el evento manualmente."
+            "motivo": DESCRIPCIONES.get(evento.get("tipo"), "Hubo actividad poco común en una cuenta."),
+            "recomendacion": "Conviene revisar este aviso en el panel."
         }
 
 
@@ -113,13 +155,15 @@ def procesar_evento_sospechoso(evento: dict):
     }
     _alertas.insert_one(alerta)
 
+    riesgo = {"bajo": "bajo", "medio": "medio", "alto": "alto", "critico": "crítico"}.get(
+        str(alerta["nivel_riesgo"]), "medio")
+
     enviar_telegram(
-        f"ALERTA DE SEGURIDAD\n"
-        f"Riesgo: {str(alerta['nivel_riesgo']).upper()}\n"
-        f"Evento: {evento.get('tipo')} | Usuario: {evento.get('correo')} | IP: {evento.get('ip')}\n"
-        f"Motivo: {alerta['motivo']}\n"
-        f"Recomendación: {alerta['recomendacion']}\n"
-        f"Revisa el panel para bloquear o ignorar."
+        f"⚠️ Aviso de seguridad (riesgo {riesgo})\n\n"
+        f"Qué pasó: {alerta['motivo']}\n"
+        f"Cuenta: {evento.get('correo')}\n\n"
+        f"Qué hacer: {alerta['recomendacion']}\n\n"
+        f"Tú decides: puedes bloquear la cuenta desde la sección Seguridad del panel."
     )
 
 
@@ -262,9 +306,9 @@ def crear_router(eventos_col, alertas_col, usuarios_col, verificar_encargado):
             []
         )
         ok, detalle = enviar_telegram(
-            f"Prueba de alertas\n"
-            f"Riesgo: {analisis.get('nivel_riesgo')}\n"
-            f"Motivo: {analisis.get('motivo')}"
+            f"⚠️ Aviso de seguridad (prueba)\n\n"
+            f"Qué pasó: {analisis.get('motivo')}\n\n"
+            f"Qué hacer: {analisis.get('recomendacion')}"
         )
         return {**analisis, "telegram_enviado": ok, "telegram_detalle": detalle}
 
