@@ -22,7 +22,7 @@ import firebase_admin
 from firebase_admin import credentials, auth
 import seguridad
 import agentes
-
+import caja_encargado
 
 if not firebase_admin._apps:
 
@@ -207,6 +207,10 @@ app.include_router(seguridad.crear_router(
 
 app.include_router(agentes.crear_router(
     productos_col, tickets_col, JWT_SECRET, JWT_ALGORITHM, verificar_permiso_encargado
+))
+
+app.include_router(caja_encargado.crear_router(
+    productos_col, tickets_col, cortes_caja_col, verificar_permiso_encargado
 ))
 
 # 5. ENDPOINT: PANTALLA DE TEST
