@@ -65,6 +65,7 @@ def crear_router(productos_col, tickets_col, cortes_col, verificar_encargado):
         descontar(items)
         fecha = ahora()
         total = 0.0
+        stock = {}
         for pid, cant in items.items():
             p = productos_col.find_one({"_id": pid}) or {}
             importe = num(p.get("precio_venta")) * cant
@@ -81,7 +82,8 @@ def crear_router(productos_col, tickets_col, cortes_col, verificar_encargado):
                 doc["costo_real"] = importe
                 doc["motivo"] = datos.motivo
             tickets_col.insert_one(doc)
-        return total
+            stock[p.get("nombre") or pid] = p.get("inventario")
+        return total, stock
 
     def pendientes(correo):
         return list(tickets_col.find({
@@ -108,17 +110,28 @@ def crear_router(productos_col, tickets_col, cortes_col, verificar_encargado):
 
     @router.post("/venta")
     def venta(datos: MovimientoRequest, admin: dict = Depends(verificar_encargado)):
-        total = registrar(datos, "VENTA", admin)
-        return {"status": "success", "total": total, "message": f"Venta registrada por ${total:.2f}."}
+        total, stock = registrar(datos, "VENTA", admin)
+        resto = ", ".join(f"{n}: {c}" for n, c in stock.items())
+        return {"status": "success", "total": total, "stock_nuevo": stock,
+                "message": f"Venta registrada por ${total:.2f}. Stock actual: {resto}."}
 
     @router.post("/consumo-propio")
     def consumo(datos: MovimientoRequest, admin: dict = Depends(verificar_encargado)):
-        total = registrar(datos, "CONSUMO_PROPIO", admin)
-        return {"status": "success", "total": total, "message": f"Consumo propio registrado (valor ${total:.2f})."}
+        total, stock = registrar(datos, "CONSUMO_PROPIO", admin)
+        resto = ", ".join(f"{n}: {c}" for n, c in stock.items())
+        return {"status": "success", "total": total, "stock_nuevo": stock,
+                "message": f"Consumo propio registrado (valor ${total:.2f}). Stock actual: {resto}."}
 
     @router.get("/resumen")
     def resumen(admin: dict = Depends(verificar_encargado)):
-        return resumir(pendientes(admin.get("correo")))
+        tickets = pendientes(admin.get("correo"))
+        r = resumir(tickets)
+        r["movimientos"] = [
+            {"fecha": t.get("fecha"), "tipo": t.get("tipo"), "producto": t.get("nombre_producto"),
+             "cantidad": t.get("cantidad"), "importe": round(num(t.get("total")) or num(t.get("costo_real")), 2),
+             "origen": t.get("origen") or "app"}
+            for t in sorted(tickets, key=lambda t: str(t.get("fecha")), reverse=True)[:50]]
+        return r
 
     @router.post("/corte")
     def corte(datos: CorteRequest, admin: dict = Depends(verificar_encargado)):
