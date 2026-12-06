@@ -1,5 +1,5 @@
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import List
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -85,12 +85,25 @@ def crear_router(productos_col, tickets_col, cortes_col, verificar_encargado):
             stock[p.get("nombre") or pid] = p.get("inventario")
         return total, stock
 
+    def rx(correo):
+        return {"$regex": f"^{re.escape(correo or '')}$", "$options": "i"}
+
     def pendientes(correo):
-        return list(tickets_col.find({
-            "vendedor_correo": {"$regex": f"^{re.escape(correo or '')}$", "$options": "i"},
+        """Movimientos del Encargado sin cortar + consumo propio de empleados (app) desde el último corte."""
+        propios = list(tickets_col.find({
+            "vendedor_correo": rx(correo),
             "tipo": {"$in": ["VENTA", "CONSUMO_PROPIO"]},
             "corte_encargado_id": {"$exists": False},
         }))
+        ultimo = next(iter(cortes_col.find({"usuario_correo": rx(correo), "origen": "web"})
+                           .sort("fecha_corte", -1).limit(1)), None)
+        desde = ultimo["fecha_corte"] if ultimo else (datetime.utcnow() - timedelta(days=30)).strftime("%Y-%m-%d %H:%M:%S")
+        otros = [t for t in tickets_col.find({
+            "tipo": "CONSUMO_PROPIO", "origen": {"$ne": "web"},
+            "corte_encargado_id": {"$exists": False}, "fecha": {"$gte": desde},
+        }) if (t.get("vendedor_correo") or "").lower() != (correo or "").lower()]
+        unicos = {t["_id"]: t for t in propios + otros}
+        return list(unicos.values())
 
     def resumir(tickets):
         def valor(t):
@@ -129,7 +142,7 @@ def crear_router(productos_col, tickets_col, cortes_col, verificar_encargado):
         r["movimientos"] = [
             {"fecha": t.get("fecha"), "tipo": t.get("tipo"), "producto": t.get("nombre_producto"),
              "cantidad": t.get("cantidad"), "importe": round(num(t.get("total")) or num(t.get("costo_real")), 2),
-             "origen": t.get("origen") or "app"}
+             "origen": t.get("origen") or "app", "usuario": t.get("vendedor_correo")}
             for t in sorted(tickets, key=lambda t: str(t.get("fecha")), reverse=True)[:50]]
         return r
 
