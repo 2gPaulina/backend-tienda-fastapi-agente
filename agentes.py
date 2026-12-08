@@ -422,7 +422,7 @@ def crear_router(productos_col, tickets_col, jwt_secret, jwt_algorithm, verifica
                 prefijos = {
                     "mas_vendido": "mas_vendidos",
                     "sin_stock": "sin_stock",
-                    "inventario": "Dame un Excel",
+                    "inventario": "Inventario Completo",
                 }
                 nombre_archivo = f"{prefijos[tipo_excel]}_{_utc_now().strftime('%Y%m%d_%H%M')}.xlsx"
 
